@@ -437,6 +437,7 @@ mod tests {
         let host = Screen { id: "x".into(), name: "x".into(), w: 1000, h: 1000, primary: true };
         let o = default_opts(&Cfg::new(), Some(&host));
         assert!(o.size.0 == o.size.1 && o.size.0 <= 1000);
-        assert_eq!((o.quality.as_str(), o.display_mode.as_str()), ("auto", "borderless"));
+        assert_eq!((o.quality.as_str(), o.display_mode.as_str()), ("auto", DEFAULT_DISPLAY_MODE));
+        assert_eq!(DEFAULT_DISPLAY_MODE, if MAC { "windowed" } else { "borderless" });
     }
 }
