@@ -403,7 +403,7 @@ impl App {
         let c = self.cfg.lock().unwrap();
         let s = |k, d: &str| c.get(k).and_then(Value::as_str).unwrap_or(d).to_string();
         let b = |k, d| c.get(k).and_then(Value::as_bool).unwrap_or(d);
-        Ok(json!({"quality": s("quality", "auto"), "display_mode": s("display_mode", "borderless"),
+        Ok(json!({"quality": s("quality", "auto"), "display_mode": s("display_mode", moonlight::DEFAULT_DISPLAY_MODE),
                   "reverse_scroll": b("reverse_scroll", false), "match_keys": b("match_keys", true)}))
     }
 
@@ -517,12 +517,16 @@ impl App {
                         drop(g);
                         app.net.disconnect();
                         app.emit("stream-ended", ()); // the toolbar window closes itself on this
+                        app.emit("session-changed", ());
+                        app.sync_tray_session();
                         break;
                     }
                 }
                 _ => break,
             }
         });
+        self.emit("session-changed", ());
+        self.sync_tray_session();
         Ok(json!({"ok": true, "error": null}))
     }
 
@@ -628,7 +632,36 @@ impl App {
             let _ = s.child.kill();
             self.net.disconnect();
         }
+        self.emit("session-changed", ());
+        self.sync_tray_session();
         Ok(json!({"ok": true}))
+    }
+
+    /// The stream this device is playing right now, if any: {ip, name, screen (1-based)}.
+    pub fn session(self: &Arc<Self>) -> R {
+        Ok(match self.session.lock().unwrap().as_ref() {
+            Some(s) => {
+                let screen = s.screens.iter().position(|x| x.id == s.current_screen).map(|n| n + 1);
+                json!({"ip": s.ip, "name": s.name, "screen": screen, "screens": s.screens.len()})
+            }
+            None => Value::Null,
+        })
+    }
+
+    pub fn disconnect(self: &Arc<Self>) -> R {
+        self.toolbar_end()
+    }
+
+    /// The tray's "Disconnect from …" item follows the stream.
+    pub fn sync_tray_session(&self) {
+        let name = self.session.lock().unwrap().as_ref().map(|s| s.name.clone());
+        if let Some(t) = self.tray.get() {
+            let _ = t.disconnect.set_text(match &name {
+                Some(n) => format!("Disconnect from {n}"),
+                None => "Not streaming".into(),
+            });
+            let _ = t.disconnect.set_enabled(name.is_some());
+        }
     }
 
     pub fn toolbar_drag_end(self: &Arc<Self>, x: f64, y: f64) -> R {
@@ -660,6 +693,8 @@ commands! {
     save_settings(quality: String, display_mode: String, reverse_scroll: bool, match_keys: bool);
     play(ip: String, name: String, screen: Option<String>);
     set_autostart(enabled: bool);
+    session();
+    disconnect();
 }
 
 #[cfg(test)]

@@ -25,6 +25,8 @@
     hosts: () => hosts,
     settings: () => settings,
     save_settings: (s) => (settings = s),
+    session: () => (q.has("live") ? { ip: "100.64.0.2", name: "Ren-pc", screen: 2, screens: 2 } : null),
+    disconnect: () => ({ ok: true }),
     play: async ({ name }) => { await wait(1500); return name === "Studio Mac" ? { ok: false, error: "Studio Mac isn't reachable." } : { ok: true, error: null }; },
     fwd: ({ name, args }) => (cmds[name] ? cmds[name](args) : null),   // the toolbar process forwards every call
     toolbar_info: () => ({ name: "Ren-pc", ip: "100.64.0.2", os: new URLSearchParams(location.search).get("os") || "windows", screens: hosts[0].screens, current_screen: "\\\\.\\DISPLAY1",

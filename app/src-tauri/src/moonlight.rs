@@ -155,8 +155,8 @@ pub fn match_keys(net: &dyn Net, ip: &str, addr: &str, on: bool) {
 
 pub fn pair(net: &dyn Net, ip: &str, addr: &str) -> Result<bool, String> {
     let pin = format!("{:04}", rand::random::<u32>() % 10_000);
-    let _ = agent_post(net, ip, "/cancel", json!({})); // a Sunshine host refuses a new pairing (409) while an old one is pending
-    wait_for_server(addr, Duration::from_secs(20)); // a Windows host restarts its server on /cancel
+    // No /cancel up front: on a Windows host it restarts the streaming server (~15 s on every first connect).
+    // A stale pairing is cleared after a failed try instead (below), so the next try works.
     let mut c = command(&pair_args(addr, &pin));
     let mut child = c.spawn().map_err(|e| e.to_string())?;
     let end = Instant::now() + Duration::from_secs(30); // room for a first-time macOS "Allow incoming connections?" prompt
@@ -206,12 +206,16 @@ pub struct Opts {
     pub fps: u32,
 }
 
+/// A Mac gets a normal window: borderless there has no title bar and no Space of its own (it can't be swiped to);
+/// the green button or the toolbar's FULL makes a proper fullscreen Space.
+pub const DEFAULT_DISPLAY_MODE: &str = if MAC { "windowed" } else { "borderless" };
+
 /// Defaults from saved settings and this screen, streaming the host's `screen` at its own shape (see quality::fit).
 pub fn default_opts(cfg: &Cfg, screen: Option<&Screen>) -> Opts {
     let (cw, ch, fps) = quality::screen();
     Opts {
         quality: cfg.get("quality").and_then(Value::as_str).unwrap_or("auto").into(),
-        display_mode: cfg.get("display_mode").and_then(Value::as_str).unwrap_or("borderless").into(),
+        display_mode: cfg.get("display_mode").and_then(Value::as_str).unwrap_or(DEFAULT_DISPLAY_MODE).into(),
         reverse_scroll: cfg.get("reverse_scroll").and_then(Value::as_bool).unwrap_or(false),
         hdr: false,
         size: screen.map_or((cw, ch), |s| quality::fit(s.w, s.h, cw, ch)),

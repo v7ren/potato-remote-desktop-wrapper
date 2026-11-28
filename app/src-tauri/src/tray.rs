@@ -11,6 +11,8 @@ use tauri::{AppHandle, Manager, Wry};
 pub struct Switches {
     pub host: CheckMenuItem<Wry>,
     pub login: CheckMenuItem<Wry>,
+    /// "Disconnect from <PC>" while streaming, else disabled
+    pub disconnect: MenuItem<Wry>,
 }
 
 pub fn show_window(h: &AppHandle) {
@@ -25,9 +27,11 @@ pub fn build(h: &AppHandle, app: Arc<App>, is_host: bool) -> tauri::Result<Switc
     let open = MenuItem::with_id(h, "open", "Open Solinear", true, None::<&str>)?;
     let host = CheckMenuItem::with_id(h, "host", "Let my devices stream this PC", true, is_host, None::<&str>)?;
     let login = CheckMenuItem::with_id(h, "login", "Start at login", true, autostart::enabled(), None::<&str>)?;
+    let disconnect = MenuItem::with_id(h, "disconnect", "Not streaming", false, None::<&str>)?;
     let quit = MenuItem::with_id(h, "quit", "Quit Solinear", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(h)?;
-    let menu = Menu::with_items(h, &[&open, &sep, &host, &login, &PredefinedMenuItem::separator(h)?, &quit])?;
+    let menu = Menu::with_items(h, &[&open, &disconnect, &sep, &host, &login, &PredefinedMenuItem::separator(h)?, &quit])?;
+    let app_for_menu = app.clone();
     let (host2, login2) = (host.clone(), login.clone());
     TrayIconBuilder::with_id("solinear")
         .icon(h.default_window_icon().cloned().expect("app icon"))
@@ -37,6 +41,12 @@ pub fn build(h: &AppHandle, app: Arc<App>, is_host: bool) -> tauri::Result<Switc
         .on_menu_event(move |h, e| match e.id().as_ref() {
             "open" => show_window(h),
             "quit" => h.exit(0),
+            "disconnect" => {
+                let app = app_for_menu.clone();
+                std::thread::spawn(move || {
+                    let _ = app.disconnect();
+                });
+            }
             "host" => {
                 // the menu flipped the check already; do it, then show what's really true
                 let (app, host) = (app.clone(), host2.clone());
@@ -64,5 +74,5 @@ pub fn build(h: &AppHandle, app: Arc<App>, is_host: bool) -> tauri::Result<Switc
             }
         })
         .build(h)?;
-    Ok(Switches { host, login })
+    Ok(Switches { host, login, disconnect })
 }

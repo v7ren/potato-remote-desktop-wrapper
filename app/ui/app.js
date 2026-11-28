@@ -29,6 +29,7 @@ $("bannerX").onclick = () => banner("");
 let S = null;                 // last state
 let hostUi = new Map();       // ip -> {screen, busy, error}: survives re-renders
 let hostSig = "";
+let live = null;              // {ip, name, screen} of the stream this device is playing, or null
 let signing = false;          // waiting for the browser sign-in
 let pollTimer = null;
 
@@ -134,8 +135,8 @@ $("switchBtn").onclick = async () => {
 // ---------- devices ----------
 async function loadHosts(force) {
   let list;
-  try { list = await invoke("hosts"); } catch (e) { return; }
-  const sig = JSON.stringify(list);
+  try { list = await invoke("hosts"); live = await invoke("session"); } catch (e) { return; }
+  const sig = JSON.stringify([list, live]);
   if (sig === hostSig && !force) return;   // don't rebuild (and steal focus) when nothing changed
   hostSig = sig;
   $("navCount").textContent = pad2(list.length);
@@ -160,6 +161,8 @@ function hostCard(host) {
   hostUi.set(host.ip, ui);
   const screens = host.screens || [];
   if (!ui.screen || !screens.some(s => s.id === ui.screen)) ui.screen = (screens.find(s => s.primary) || screens[0] || {}).id ?? null;
+  const streaming = live && live.ip === host.ip;
+  if (streaming && live.screen && screens[live.screen - 1]) ui.screen = screens[live.screen - 1].id;  // show what's on screen
 
   const badge = host.online ? `${host.direct ? "Direct" : "Relayed"}${host.ms != null ? ` · ${host.ms}ms` : ""}` : "Offline";
   const pick = screens.length > 1
@@ -170,13 +173,18 @@ function hostCard(host) {
       }))
     : h("span.single", {}, "Single display");
   const err = h("div.err", { role: "alert", hidden: !ui.error }, h("span.led.red"), h("span", {}, ui.error || ""));
-  const btn = h("button.btn", {});
+  const btn = h("button.btn" + (streaming ? ".stop" : ""), {});
   const paint = () => {
-    btn.disabled = !host.online || !!ui.busy;
-    btn.replaceChildren(...(ui.busy ? [h("span.spin"), "CONNECTING"] : [icon("i-play"), "PLAY"]));
+    btn.disabled = !streaming && (!host.online || !!ui.busy);
+    btn.replaceChildren(...(streaming ? ["DISCONNECT"] : ui.busy ? [h("span.spin"), "CONNECTING"] : [icon("i-play"), "PLAY"]));
     err.hidden = !ui.error; err.lastChild.textContent = ui.error || "";
   };
   btn.onclick = async () => {
+    if (streaming) {
+      btn.disabled = true;
+      try { await invoke("disconnect"); } catch (e) { toast("Couldn't disconnect: " + e); }
+      return loadHosts(true);
+    }
     ui.busy = true; ui.error = null; paint();
     try {
       const r = await invoke("play", { ip: host.ip, name: host.name, screen: screens.length > 1 ? ui.screen : null });
@@ -189,7 +197,8 @@ function hostCard(host) {
     h("div.top", {},
       h("div.os", {}, icon(host.os === "mac" ? "i-mac" : "i-win")),
       h("div.grow", {},
-        h("div.nm", {}, h("span.led" + (host.online ? ".on" : ""), { title: host.online ? "Online" : "Offline" }), h("b", { title: host.name }, host.name),
+        h("div.nm", {}, h("span.led" + (streaming ? ".red.pulse" : host.online ? ".on" : ""), { title: streaming ? "Streaming" : host.online ? "Online" : "Offline" }), h("b", { title: host.name }, host.name),
+          streaming && h("span.tag.live", {}, "STREAMING"),
           host.this_device && h("span.tag", { title: "The PC you're using now. Streaming it shows a screen inside a screen: handy only for testing." }, "THIS DEVICE")),
         h("span.badge", {}, badge))),
     h("div.bottom", {}, pick, btn),
@@ -216,6 +225,7 @@ async function loadSettings() {
 // ---------- boot ----------
 listen("toast", (e) => toast(e.payload));
 listen("state-changed", () => { hostSig = ""; refresh(); });
+listen("session-changed", () => loadHosts(true));
 window.__TAURI__.app?.getVersion?.().then(v => ($("version").textContent = "v" + v)).catch(() => {});
 go("devices");
 loadSettings();
