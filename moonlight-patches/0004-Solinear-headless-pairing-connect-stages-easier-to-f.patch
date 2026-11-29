@@ -1,0 +1,77 @@
+From 6d9d27945dcc9c8716a16f315f5ca9a644636bf6 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <totallynotbedlessnoob@gmail.com>
+Date: Sun, 29 Nov 2026 08:16:12 +0800
+Subject: [PATCH] Solinear: headless pairing, connect stages, easier-to-find
+ toolbar
+
+---
+ app/main.cpp              | 13 +++++++++++++
+ app/streaming/session.cpp |  7 ++++++-
+ 2 files changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/app/main.cpp b/app/main.cpp
+index 2b701d7..93780eb 100644
+--- a/app/main.cpp
++++ b/app/main.cpp
+@@ -1018,6 +1018,19 @@ int main(int argc, char *argv[])
+             PairCommandLineParser pairParser;
+             pairParser.parse(app.arguments());
+             auto launcher = new CliPair::Launcher(pairParser.getHost(), pairParser.getPredefinedPin(), &app);
++            if (qEnvironmentVariableIntValue("SOLINEAR_CONTROL") == 1) {
++                // Solinear enters the PIN on the host itself: no window, the result on stdout and in the exit code
++                auto say = [](const QString& line) {
++                    fputs((line.simplified() + "\n").toUtf8().constData(), stdout);
++                    fflush(stdout);
++                };
++                QObject::connect(launcher, &CliPair::Launcher::pairing, [say](QString, QString) { say("pairing"); });
++                QObject::connect(launcher, &CliPair::Launcher::success, [say]() { say("paired"); QCoreApplication::exit(0); });
++                QObject::connect(launcher, &CliPair::Launcher::failed, [say](QString text) { say("error " + text); QCoreApplication::exit(1); });
++                launcher->execute(new ComputerManager(StreamingPreferences::get()));
++                hasGUI = false;
++                break;
++            }
+             engine.rootContext()->setContextProperty("launcher", launcher);
+             break;
+         }
+diff --git a/app/streaming/session.cpp b/app/streaming/session.cpp
+index 415a081..7501ab2 100644
+--- a/app/streaming/session.cpp
++++ b/app/streaming/session.cpp
+@@ -659,6 +659,8 @@ void Session::handleSolinearCommand(const QString& line)
+         if (ok && screens >= 0 && screens <= 12) {
+             m_ToolbarScreens = screens;
+             m_ToolbarScreen = SDL_clamp(current, 1, SDL_max(screens, 1));
++            m_ToolbarShown = screens >= 0;
++            m_ToolbarHideAt = SDL_GetTicks() + 5000;
+             solinearToolbarRefresh();
+         }
+         else {
+@@ -742,7 +744,8 @@ bool Session::solinearToolbarMouse(const SDL_Event* event)
+             }
+             QPoint p = toPixels(event->motion.x, event->motion.y);
+             bool overBar = m_ToolbarShown && p.y() < bar.height() && p.x() >= barX && p.x() < barX + bar.width();
+-            if (p.y() < SDL_max(ph / 40, 6) || overBar) {
++            bool nearTop = p.y() < SDL_max(ph / 40, 6) || (event->motion.yrel < 0 && p.y() < ph / 10);
++            if (nearTop || overBar) {
+                 m_ToolbarHideAt = SDL_GetTicks() + 2500;
+                 if (!m_ToolbarShown) {
+                     m_ToolbarShown = true;
+@@ -1802,6 +1805,7 @@ bool Session::startConnectionAsync()
+ 
+     try {
+         NvHTTP http(m_Computer);
++        solinearStatus("stage launching");
+         http.startApp(m_Computer->currentGameId != 0 ? "resume" : "launch",
+                       m_Computer->isNvidiaServerSoftware,
+                       m_App.id, &m_StreamConfig,
+@@ -1903,6 +1907,7 @@ bool Session::startConnectionAsync()
+         return false;
+     }
+ 
++    solinearStatus("streaming");
+     emit connectionStarted();
+     return true;
+ }
+-- 
+2.51.1.windows.1
+

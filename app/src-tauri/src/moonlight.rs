@@ -158,7 +158,10 @@ pub fn pair(net: &dyn Net, ip: &str, addr: &str) -> Result<bool, String> {
     // No /cancel up front: on a Windows host it restarts the streaming server (~15 s on every first connect).
     // A stale pairing is cleared after a failed try instead (below), so the next try works.
     let mut c = command(&pair_args(addr, &pin));
-    let mut child = c.spawn().map_err(|e| e.to_string())?;
+    if patched() {
+        c.env("SOLINEAR_CONTROL", "1"); // no PIN window: Solinear enters the PIN on the host itself
+    }
+    let mut child = c.stdout(Stdio::null()).spawn().map_err(|e| e.to_string())?;
     let end = Instant::now() + Duration::from_secs(30); // room for a first-time macOS "Allow incoming connections?" prompt
     let mut ok = false;
     let mut res = Ok(());
@@ -311,6 +314,19 @@ pub fn wait_until_streaming(since: std::time::SystemTime, timeout: Duration) -> 
     false
 }
 
+/// What the stream is doing, in words, for a patched Moonlight's "stage <name>" line (moonlight-common-c's names).
+pub fn stage_text(stage: &str) -> &'static str {
+    match stage {
+        "launching" => "Starting the desktop on the PC",
+        "RTSP handshake" => "Agreeing on the stream",
+        s if s.starts_with("video") => "Starting video",
+        s if s.starts_with("audio") => "Starting audio",
+        s if s.starts_with("input") => "Setting up keyboard and mouse",
+        s if s.starts_with("control") => "Opening the control channel",
+        _ => "Connecting",
+    }
+}
+
 /// "f1".."f12" -> 0..11
 fn f_index(key: &str) -> Option<usize> {
     let n: usize = key.strip_prefix('f')?.parse().ok()?;
@@ -427,6 +443,8 @@ mod tests {
         assert_eq!(list_args("100.1.2.3"), ["list", "100.1.2.3:57989"]);
         assert_eq!(list_args("::1"), ["list", "[::1]:57989"]); // the helper's local forwarder
         assert_eq!(pair_args("100.1.2.3", "0420"), ["pair", "100.1.2.3:57989", "--pin", "0420"]);
+        assert_eq!(stage_text("video stream establishment"), "Starting video");
+        assert_eq!(stage_text("name resolution"), "Connecting");
         let s = stream_args("100.1.2.3", quality::flags(1920, 1080, 60, 20000, "borderless", false, false));
         assert_eq!(&s[..4], ["stream", "100.1.2.3:57989", "Desktop", "--resolution"]);
         assert!(s.contains(&"--absolute-mouse".to_string()));

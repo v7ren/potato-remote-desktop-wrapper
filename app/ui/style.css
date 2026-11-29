@@ -123,6 +123,8 @@ main { flex: 1; overflow-y: auto; position: relative; }
 .btn.stop { background: var(--red); color: #fff; }
 .btn.stop:hover { background: #b5141b; }
 .tag.live { border-color: var(--red); color: #ff6b70; }
+.stage { display: flex; align-items: center; gap: 8px; margin-top: 10px; font: 11px "JetBrains Mono", monospace; color: var(--faint); }
+.stage[hidden] { display: none; }
 .err { display: flex; gap: 8px; align-items: flex-start; font: 11px/1.5 "JetBrains Mono", monospace; color: #ddd; margin-top: -8px; }
 .err .led { margin-top: 5px; }
 .spin::after { content: "⠋"; animation: braille .8s linear infinite; font-family: "JetBrains Mono", monospace; }

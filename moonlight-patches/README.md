@@ -7,7 +7,8 @@ With `SOLINEAR_CONTROL=1`, during `Moonlight stream <address> <app>`:
 
 | Direction | Line | Meaning |
 |---|---|---|
-| out (stdout) | `stage <name>` | a connection stage started |
+| out (stdout) | `stage <name>` | a connection stage started (`launching`: asking the host to start the app) |
+| out | `streaming` | every stage done: video is on its way |
 | out | `connected` | the stream is up; input reaches the host |
 | out | `error <text>` | a launch or stage failure, as Moonlight would show it |
 | out | `ok <command>` / `unknown <command>` | reply to each command |
@@ -18,13 +19,17 @@ With `SOLINEAR_CONTROL=1`, during `Moonlight stream <address> <app>`:
 | in | `toolbar <screens> <current>` | turn on the in-stream toolbar: one button per host screen (none if 1), then FULL, GAME, MORE, END |
 | out | `toolbar screen <n>` / `toolbar fullscreen` / `toolbar game on\|off` / `toolbar more` | a click on the in-stream toolbar (MORE: the launcher shows its own menu) |
 
-The in-stream toolbar shows when the pointer reaches the top edge of the stream and hides 2.5 s after it
-leaves; clicks on it never reach the host. In gaming (relative) mouse mode there is no pointer to hover
+The in-stream toolbar shows for 5 s once the launcher turns it on, then whenever the pointer reaches the top
+edge of the stream (or moves up near it: a windowed stream's pointer leaves through the title bar) and hides
+2.5 s after it leaves; clicks on it never reach the host. In gaming (relative) mouse mode there is no pointer to hover
 with: Ctrl+Alt+Shift+Z frees the mouse first. Drawn by the D3D11, DXVA2, Vulkan, SDL and Metal renderers
 (not the old macOS AVSampleLayer one).
 
 Also with `SOLINEAR_CONTROL=1`: only the address given on the command line is used. Moonlight otherwise
 probes every address the host reports (LAN, other networks) and can stream around Solinear's forwarder.
+
+`Moonlight pair <address> --pin <pin>` with `SOLINEAR_CONTROL=1` opens no window: it prints `pairing`, then
+`paired` (exit 0) or `error <text>` (exit 1). The launcher enters the PIN on the host itself.
 
 Leave stderr alone (not redirected): Moonlight then writes its log to a file as usual.
 

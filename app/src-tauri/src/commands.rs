@@ -29,6 +29,8 @@ struct Session {
     child: Child,
     /// Patched Moonlight's control channel; None for the Mac's stock Moonlight.app.
     ctl: Option<moonlight::Ctl>,
+    /// what a starting stream is doing (patched Moonlight's stage lines); None once video flows
+    stage: Option<String>,
 }
 
 pub struct App {
@@ -219,6 +221,16 @@ impl App {
         }
         let mut g = self.session.lock().unwrap();
         let Some(s) = g.as_mut().filter(|s| s.id == id) else { return };
+        if let Some(stage) = line.strip_prefix("stage ") {
+            s.stage = Some(moonlight::stage_text(stage).into());
+            drop(g);
+            return self.emit("session-changed", ());
+        }
+        if line == "streaming" {
+            s.stage = None;
+            drop(g);
+            return self.emit("session-changed", ());
+        }
         if line == "connected" {
             // the in-stream toolbar: one button per host screen, the current one lit
             let cur = s.screens.iter().position(|x| x.id == s.current_screen).map_or(1, |n| n + 1);
@@ -421,16 +433,25 @@ impl App {
         Ok(json!({"ok": false, "error": msg}))
     }
 
+    /// What a starting stream is doing, for the card that started it ("play-stage": {ip, text}).
+    fn stage(&self, ip: &str, text: &str) {
+        self.emit("play-stage", json!({"ip": ip, "text": text}));
+    }
+
     pub fn play(self: &Arc<Self>, ip: String, name: String, screen: Option<String>) -> R {
         let net = &*self.net;
+        self.stage(&ip, "Reaching the PC");
         let addr = match net.connect(&ip) {
             Ok(a) => a,
             Err(e) => return Self::fail(&format!("Couldn't reach that PC: {e}")),
         };
+        self.stage(&ip, "Waiting for the PC's streaming server");
         if !moonlight::wait_for_server(&addr, Duration::from_secs(20)) {
             return Self::fail("That PC's streaming server isn't answering. Is Solinear open on it?");
         }
+        self.stage(&ip, "Checking this device is paired");
         if !moonlight::is_paired(&addr) {
+            self.stage(&ip, "Pairing with the PC");
             match moonlight::pair(net, &ip, &addr) {
                 Ok(true) => {}
                 Ok(false) => return Self::fail("Couldn't pair with that PC. Is Solinear open on it?"),
@@ -438,6 +459,7 @@ impl App {
             }
         }
         let cfg = self.cfg.lock().unwrap().clone();
+        self.stage(&ip, "Setting up the keyboard");
         moonlight::match_keys(net, &ip, &addr, cfg.get("match_keys").and_then(Value::as_bool).unwrap_or(true));
         let info = moonlight::agent_info(net, &ip).unwrap_or(Value::Null);
         let screens = screens::from_info(&info);
@@ -447,6 +469,7 @@ impl App {
         let live = chosen.as_ref().filter(|c| screen.is_some() && screens::live_only(&c.id) && !c.primary)
             .and_then(|c| screens.iter().position(|s| s.id == c.id)).filter(|n| *n < 12);
         if let (Some(_), Some(c)) = (&screen, chosen.as_ref().filter(|c| !screens::live_only(&c.id))) {
+            self.stage(&ip, "Switching screens");
             if let Ok((200, v)) = moonlight::agent_post(net, &ip, "/screen", json!({"id": c.id})) {
                 if v["restarted"] == true {
                     std::thread::sleep(Duration::from_secs(1));
@@ -460,6 +483,7 @@ impl App {
         if let Some(mut old) = slot.take() {
             let _ = old.child.kill();
         }
+        self.stage(&ip, "Opening the stream");
         let started = std::time::SystemTime::now();
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (child, ctl) = moonlight::stream(&addr, &opts, direct, self.line_handler(id)).map_err(err)?;
@@ -467,6 +491,7 @@ impl App {
         *slot = Some(Session {
             id, ip, addr, name, os: info["os"].as_str().unwrap_or("windows").into(), screens,
             current_screen: chosen.map(|c| c.id).unwrap_or_default(), opts, child, ctl,
+            stage: in_stream_toolbar.then(|| "Opening the stream".to_string()),
         });
         drop(slot);
         if let Some(n) = live {
@@ -642,7 +667,7 @@ impl App {
         Ok(match self.session.lock().unwrap().as_ref() {
             Some(s) => {
                 let screen = s.screens.iter().position(|x| x.id == s.current_screen).map(|n| n + 1);
-                json!({"ip": s.ip, "name": s.name, "screen": screen, "screens": s.screens.len()})
+                json!({"ip": s.ip, "name": s.name, "screen": screen, "screens": s.screens.len(), "stage": s.stage})
             }
             None => Value::Null,
         })

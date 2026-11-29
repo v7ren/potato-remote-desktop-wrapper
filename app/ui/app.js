@@ -29,7 +29,7 @@ $("bannerX").onclick = () => banner("");
 let S = null;                 // last state
 let hostUi = new Map();       // ip -> {screen, busy, error}: survives re-renders
 let hostSig = "";
-let live = null;              // {ip, name, screen} of the stream this device is playing, or null
+let live = null;              // {ip, name, screen, stage} of the stream this device is playing, or null
 let signing = false;          // waiting for the browser sign-in
 let pollTimer = null;
 
@@ -173,10 +173,14 @@ function hostCard(host) {
       }))
     : h("span.single", {}, "Single display");
   const err = h("div.err", { role: "alert", hidden: !ui.error }, h("span.led.red"), h("span", {}, ui.error || ""));
+  const stage = h("div.stage", { "aria-live": "polite", hidden: true }, h("span.spin"), h("span", {}, ""));
+  ui.repaint = () => paint();
   const btn = h("button.btn" + (streaming ? ".stop" : ""), {});
   const paint = () => {
     btn.disabled = !streaming && (!host.online || !!ui.busy);
     btn.replaceChildren(...(streaming ? ["DISCONNECT"] : ui.busy ? [h("span.spin"), "CONNECTING"] : [icon("i-play"), "PLAY"]));
+    const step = streaming ? live.stage : ui.busy ? ui.stage : null;  // what the connection is doing right now
+    stage.hidden = !step; stage.lastChild.textContent = step ? step + "…" : "";
     err.hidden = !ui.error; err.lastChild.textContent = ui.error || "";
   };
   btn.onclick = async () => {
@@ -185,7 +189,7 @@ function hostCard(host) {
       try { await invoke("disconnect"); } catch (e) { toast("Couldn't disconnect: " + e); }
       return loadHosts(true);
     }
-    ui.busy = true; ui.error = null; paint();
+    ui.busy = true; ui.error = null; ui.stage = null; paint();
     try {
       const r = await invoke("play", { ip: host.ip, name: host.name, screen: screens.length > 1 ? ui.screen : null });
       if (!r.ok) ui.error = r.error || "Couldn't start the stream.";
@@ -198,10 +202,11 @@ function hostCard(host) {
       h("div.os", {}, icon(host.os === "mac" ? "i-mac" : "i-win")),
       h("div.grow", {},
         h("div.nm", {}, h("span.led" + (streaming ? ".red.pulse" : host.online ? ".on" : ""), { title: streaming ? "Streaming" : host.online ? "Online" : "Offline" }), h("b", { title: host.name }, host.name),
-          streaming && h("span.tag.live", {}, "STREAMING"),
+          streaming && h("span.tag.live", {}, live.stage ? "CONNECTING" : "STREAMING"),
           host.this_device && h("span.tag", { title: "The PC you're using now. Streaming it shows a screen inside a screen: handy only for testing." }, "THIS DEVICE")),
         h("span.badge", {}, badge))),
     h("div.bottom", {}, pick, btn),
+    stage,
     err);
 }
 
@@ -226,6 +231,10 @@ async function loadSettings() {
 listen("toast", (e) => toast(e.payload));
 listen("state-changed", () => { hostSig = ""; refresh(); });
 listen("session-changed", () => loadHosts(true));
+listen("play-stage", (e) => {
+  const ui = hostUi.get(e.payload.ip);
+  if (ui) { ui.stage = e.payload.text; ui.repaint?.(); }
+});
 window.__TAURI__.app?.getVersion?.().then(v => ($("version").textContent = "v" + v)).catch(() => {});
 go("devices");
 loadSettings();
