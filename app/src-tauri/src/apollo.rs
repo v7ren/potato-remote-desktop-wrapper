@@ -59,6 +59,11 @@ pub fn conf_text(home: &Path, cfg: &Cfg, mac: bool) -> String {
         lines.push("dd_resolution_option = auto".into());
         lines.push("dd_refresh_rate_option = auto".into());
         lines.push("system_tray = false".into()); // our patched Apollo: Solinear's tray icon is the only one
+    } else {
+        // a Mac's HEVC encoder (VideoToolbox) skips the keyframes a client asks for: the picture breaks into black
+        // with only changing parts drawn. Offer H.264 only, which it does properly (every client, phones too).
+        lines.push("hevc_mode = 1".into());
+        lines.push("av1_mode = 1".into());
     }
     let out = str_of(cfg, "output_name");
     if !out.is_empty() {
@@ -476,6 +481,8 @@ mod tests {
         let c = std::fs::read_to_string(h.join("sunshine.conf")).unwrap();
         assert!(c.contains(r"output_name = \\.\DISPLAY2") && c.contains("keybindings"));
         assert!(!conf_text(&h, &Cfg::new(), false).contains("output_name"));
+        assert!(conf_text(&h, &Cfg::new(), true).contains("hevc_mode = 1")); // Mac hosts: H.264 only
+        assert!(!conf_text(&h, &Cfg::new(), false).contains("hevc_mode"));
     }
 
     #[test]
