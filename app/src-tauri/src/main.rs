@@ -5,6 +5,7 @@ mod agent;
 mod apollo;
 mod autostart;
 mod commands;
+mod instance;
 mod keys;
 mod moonlight;
 mod net;
@@ -29,11 +30,15 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--overlay") {
         return overlay::run(); // the stream toolbar process
     }
+    if instance::ask_running_to_show() {
+        return; // already running (maybe elevated, in the tray): it shows its window, no second UAC prompt
+    }
     // hosting needs admin (see admin.rs); nothing is running yet, so there's nothing to clean up
     let hosting = store::load().get("host").and_then(|v| v.as_bool()).unwrap_or(false);
     if hosting && !admin::is_admin() && admin::relaunch_elevated() {
         return;
     }
+    let Some(lock) = instance::claim() else { return };
     // started only now: an elevated relaunch above must not leave a second helper on the same state dir
     let login_server = store::load().get("login_server").and_then(|v| v.as_str()).map(String::from);
     let net: Arc<dyn net::Net> = match net::Helper::start(login_server.as_deref()) {
@@ -48,6 +53,8 @@ fn main() {
         .manage(app)
         .setup(move |a| {
             let _ = setup.handle.set(a.handle().clone());
+            let h = a.handle().clone();
+            instance::serve(lock, move || tray::show_window(&h));
             let switches = tray::build(a.handle(), setup.clone(), setup.is_host())?;
             let _ = setup.tray.set(switches);
             if background {
