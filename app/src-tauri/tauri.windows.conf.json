@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "targets": ["msi"],
+    "resources": {
+      "target/win-stage/bin/": "bin/",
+      "target/win-stage/solinear-net.exe": "solinear-net.exe"
+    }
+  }
+}
