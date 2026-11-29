@@ -338,7 +338,7 @@ impl App {
             "toolbar_combo" => self.toolbar_combo(s("key")?),
             "toolbar_switch_screen" => self.toolbar_switch_screen(s("id")?),
             "toolbar_reconnect" => self.toolbar_reconnect(s("quality").ok(), s("size").ok(), a["fps"].as_u64().map(|n| n as u32),
-                                                          a["hdr"].as_bool(), s("display_mode").ok()),
+                                                          a["hdr"].as_bool(), s("display_mode").ok(), a["reverse_scroll"].as_bool()),
             "toolbar_action" => self.toolbar_action(s("name")?),
             "toolbar_end" => self.toolbar_end(),
             "toolbar_drag_end" => self.toolbar_drag_end(a["x"].as_f64().ok_or("missing x")?, a["y"].as_f64().ok_or("missing y")?),
@@ -794,7 +794,7 @@ impl App {
     fn info_of(s: &Session) -> Value {
         json!({"name": s.name, "ip": s.ip, "os": s.os, "screens": s.screens, "current_screen": s.current_screen, "gaming": s.gaming,
                "opts": {"quality": s.opts.quality, "size": size_text(s.opts.size), "fps": s.opts.fps,
-                        "hdr": s.opts.hdr, "display_mode": s.opts.display_mode}})
+                        "hdr": s.opts.hdr, "display_mode": s.opts.display_mode, "reverse_scroll": s.opts.reverse_scroll}})
     }
 
     pub fn toolbar_info(self: &Arc<Self>) -> R {
@@ -819,7 +819,12 @@ impl App {
     }
 
     pub fn toolbar_reconnect(self: &Arc<Self>, quality: Option<String>, size: Option<String>, fps: Option<u32>,
-                             hdr: Option<bool>, display_mode: Option<String>) -> R {
+                             hdr: Option<bool>, display_mode: Option<String>, reverse_scroll: Option<bool>) -> R {
+        if let Some(r) = reverse_scroll {
+            self.save_cfg(|c| {
+                c.insert("reverse_scroll".into(), r.into()); // also the default for later streams from here
+            });
+        }
         let mut g = self.session.lock().unwrap();
         let s = g.as_mut().ok_or("No stream is running.")?;
         let o = &mut s.opts;
@@ -828,6 +833,7 @@ impl App {
         o.fps = fps.unwrap_or(o.fps);
         o.hdr = hdr.unwrap_or(o.hdr);
         o.display_mode = display_mode.unwrap_or(o.display_mode.clone());
+        o.reverse_scroll = reverse_scroll.unwrap_or(o.reverse_scroll);
         self.respawn(s)?;
         Ok(Self::info_of(s))
     }

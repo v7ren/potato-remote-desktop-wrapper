@@ -52,6 +52,7 @@ const views = {
     { label: "Frame rate", go: () => choice("Frame rate", "fps", [["Match this screen", null], ["30 fps", 30], ["60 fps", 60], ["120 fps", 120], ["144 fps", 144]]) },
     { label: "Window", go: () => choice("Window", "display_mode", [["Borderless fullscreen", "borderless"], ["Windowed", "windowed"], ["Fullscreen (hides this toolbar)", "fullscreen"]]) },
     { label: "HDR", check: !!opts.hdr, run: () => reconnect({ hdr: !opts.hdr }) },
+    { label: "Reverse scroll", check: !!opts.reverse_scroll, run: () => reconnect({ reverse_scroll: !opts.reverse_scroll }) },
   ] }),
   keyboard: () => ({ title: "Keyboard and shortcuts", items: [
     act("lock", "Lock"), confirmAct("signout", "Sign out"), confirmAct("restart", "Restart"), confirmAct("shutdown", "Shut down"),
