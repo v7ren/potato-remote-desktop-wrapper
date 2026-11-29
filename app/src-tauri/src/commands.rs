@@ -270,12 +270,8 @@ impl App {
             drop(g);
             return self.emit("session-changed", ());
         }
-        if line == "connected" {
-            // the in-stream toolbar: one button per host screen, the current one lit
-            let cur = s.screens.iter().position(|x| x.id == s.current_screen).map_or(1, |n| n + 1);
-            let cmd = format!("toolbar {} {cur}", s.screens.len().min(12));
-            let _ = s.ctl.as_mut().map(|c| c.send(&cmd));
-        } else if let Some(n) = line.strip_prefix("toolbar screen ").and_then(|n| n.parse::<usize>().ok()) {
+        // the floating toolbar window (draggable, see-through) is used, not Moonlight's in-stream one ("toolbar" command)
+        if let Some(n) = line.strip_prefix("toolbar screen ").and_then(|n| n.parse::<usize>().ok()) {
             if let Some(x) = n.checked_sub(1).and_then(|i| s.screens.get(i)) {
                 s.current_screen = x.id.clone(); // switched from the in-stream toolbar
             }
@@ -618,9 +614,7 @@ impl App {
                 }
             });
         }
-        if !in_stream_toolbar {
-            self.spawn_overlay(false); // stock Moonlight: the floating toolbar window
-        }
+        self.spawn_overlay(false); // the floating toolbar window
         let app = self.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(1));
