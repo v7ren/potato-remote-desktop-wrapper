@@ -1,0 +1,154 @@
+From cb4d97f7aca17fcd3cdfeb957c921ea5329835f1 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <totallynotbedlessnoob@gmail.com>
+Date: Sun, 29 Nov 2026 08:45:55 +0800
+Subject: [PATCH] Solinear: toolbar from game mode (Ctrl+Alt+Shift+T), below a
+ Mac's notch
+
+---
+ app/streaming/session.cpp                     | 35 +++++++++++++++++--
+ app/streaming/video/ffmpeg-renderers/plvk.cpp |  2 +-
+ .../video/ffmpeg-renderers/sdlvid.cpp         |  2 +-
+ .../video/ffmpeg-renderers/vt_metal.mm        |  2 +-
+ app/streaming/video/overlaymanager.h          |  4 +++
+ 5 files changed, 39 insertions(+), 6 deletions(-)
+
+diff --git a/app/streaming/session.cpp b/app/streaming/session.cpp
+index 7501ab2..b480037 100644
+--- a/app/streaming/session.cpp
++++ b/app/streaming/session.cpp
+@@ -674,8 +674,26 @@ void Session::handleSolinearCommand(const QString& line)
+     solinearStatus((ok ? "ok " : "unknown ") + line);
+ }
+ 
++// Where the toolbar starts, in pixels from the top. A fullscreen Mac stream: below the notch (camera) and the
++// menu bar, which slides down over the top of the screen when the pointer gets there.
++static int solinearToolbarTop(SDL_Window* window)
++{
++#ifdef Q_OS_DARWIN
++    int ww, wh, pw, ph;
++    if (window != nullptr && (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)) {
++        SDL_GetWindowSize(window, &ww, &wh);
++        SDL_GetWindowSizeInPixels(window, &pw, &ph);
++        return wh > 0 ? 44 * ph / wh : 0;  // 44 points: a notched MacBook's menu bar is about 37
++    }
++#else
++    (void)window;
++#endif
++    return 0;
++}
++
+ void Session::solinearToolbarRefresh()
+ {
++    m_OverlayManager.setToolbarTop(solinearToolbarTop(m_Window));
+     if (m_ToolbarScreens < 0 || !m_ToolbarShown) {
+         m_OverlayManager.setToolbar({}, {});
+         return;
+@@ -733,7 +751,7 @@ bool Session::solinearToolbarMouse(const SDL_Event* event)
+         return false;
+     }
+     const QSize bar = m_OverlayManager.toolbarSize();
+-    const int barX = (pw - bar.width()) / 2;
++    const int barX = (pw - bar.width()) / 2, barY = m_OverlayManager.toolbarTop();
+     auto toPixels = [&](int x, int y) { return QPoint(x * pw / ww, y * ph / wh); };
+ 
+     switch (event->type) {
+@@ -743,7 +761,7 @@ bool Session::solinearToolbarMouse(const SDL_Event* event)
+                 return false;  // gaming mode: no pointer to hover with (Ctrl+Alt+Shift+Z frees it)
+             }
+             QPoint p = toPixels(event->motion.x, event->motion.y);
+-            bool overBar = m_ToolbarShown && p.y() < bar.height() && p.x() >= barX && p.x() < barX + bar.width();
++            bool overBar = m_ToolbarShown && p.y() < barY + bar.height() && p.x() >= barX && p.x() < barX + bar.width();
+             bool nearTop = p.y() < SDL_max(ph / 40, 6) || (event->motion.yrel < 0 && p.y() < ph / 10);
+             if (nearTop || overBar) {
+                 m_ToolbarHideAt = SDL_GetTicks() + 2500;
+@@ -761,7 +779,7 @@ bool Session::solinearToolbarMouse(const SDL_Event* event)
+                 return false;
+             }
+             QPoint p = toPixels(event->button.x, event->button.y);
+-            int button = m_OverlayManager.toolbarButtonAt(p.x() - barX, p.y());
++            int button = m_OverlayManager.toolbarButtonAt(p.x() - barX, p.y() - barY);
+             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Toolbar click: window %dx%d pixels %dx%d at %d,%d -> %d,%d bar x %d size %dx%d -> button %d",
+                         ww, wh, pw, ph, event->button.x, event->button.y, p.x(), p.y(), barX, bar.width(), bar.height(), button);
+             if (button < 0) {
+@@ -2460,6 +2478,17 @@ void Session::exec()
+         case SDL_KEYUP:
+         case SDL_KEYDOWN:
+             presence.runCallbacks();
++            if (event.type == SDL_KEYDOWN && m_ToolbarScreens >= 0 && event.key.keysym.sym == SDLK_t &&
++                    (event.key.keysym.mod & KMOD_CTRL) && (event.key.keysym.mod & KMOD_ALT) && (event.key.keysym.mod & KMOD_SHIFT)) {
++                // Ctrl+Alt+Shift+T: show the toolbar, freeing a captured (game mode) mouse to click it with
++                if (SDL_GetRelativeMouseMode()) {
++                    m_InputHandler->performNamedCombo("ungrab");
++                }
++                m_ToolbarShown = true;
++                m_ToolbarHideAt = SDL_GetTicks() + 5000;
++                solinearToolbarRefresh();
++                break;
++            }
+             m_InputHandler->handleKeyEvent(&event.key);
+             break;
+         case SDL_MOUSEBUTTONDOWN:
+diff --git a/app/streaming/video/ffmpeg-renderers/plvk.cpp b/app/streaming/video/ffmpeg-renderers/plvk.cpp
+index 9a4eb2d..adc7460 100644
+--- a/app/streaming/video/ffmpeg-renderers/plvk.cpp
++++ b/app/streaming/video/ffmpeg-renderers/plvk.cpp
+@@ -1041,7 +1041,7 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
+             else if (i == Overlay::OverlayToolbar) {
+                 // Top centre (Solinear)
+                 overlayParts[i].dst.x0 = SDL_max(0, (targetFrame.crop.x1 - overlayParts[i].src.x1) / 2);
+-                overlayParts[i].dst.y0 = 0;
++                overlayParts[i].dst.y0 = Session::get()->getOverlayManager().toolbarTop();
+             }
+             overlayParts[i].dst.x1 = overlayParts[i].dst.x0 + overlayParts[i].src.x1;
+             overlayParts[i].dst.y1 = overlayParts[i].dst.y0 + overlayParts[i].src.y1;
+diff --git a/app/streaming/video/ffmpeg-renderers/sdlvid.cpp b/app/streaming/video/ffmpeg-renderers/sdlvid.cpp
+index 5365f21..1ff53c1 100644
+--- a/app/streaming/video/ffmpeg-renderers/sdlvid.cpp
++++ b/app/streaming/video/ffmpeg-renderers/sdlvid.cpp
+@@ -251,7 +251,7 @@ void SdlRenderer::renderOverlay(Overlay::OverlayType type)
+                 SDL_Rect viewportRect;
+                 SDL_RenderGetViewport(m_Renderer, &viewportRect);
+                 m_OverlayRects[type].x = (viewportRect.w - newSurface->w) / 2;
+-                m_OverlayRects[type].y = 0;
++                m_OverlayRects[type].y = Session::get()->getOverlayManager().toolbarTop();
+             }
+ 
+             m_OverlayRects[type].w = newSurface->w;
+diff --git a/app/streaming/video/ffmpeg-renderers/vt_metal.mm b/app/streaming/video/ffmpeg-renderers/vt_metal.mm
+index b8b6e8c..7476190 100644
+--- a/app/streaming/video/ffmpeg-renderers/vt_metal.mm
++++ b/app/streaming/video/ffmpeg-renderers/vt_metal.mm
+@@ -541,7 +541,7 @@ public:
+                 else if (i == Overlay::OverlayToolbar) {
+                     // Top centre (Solinear)
+                     renderRect.x = (m_LastDrawableWidth - (int)overlayTexture.width) / 2;
+-                    renderRect.y = m_LastDrawableHeight - overlayTexture.height;
++                    renderRect.y = m_LastDrawableHeight - overlayTexture.height - Session::get()->getOverlayManager().toolbarTop();
+                 }
+ 
+                 renderRect.w = overlayTexture.width;
+diff --git a/app/streaming/video/overlaymanager.h b/app/streaming/video/overlaymanager.h
+index ae01065..8470aae 100644
+--- a/app/streaming/video/overlaymanager.h
++++ b/app/streaming/video/overlaymanager.h
+@@ -50,6 +50,9 @@ public:
+     // The button under (x, y) in the toolbar's own pixels, or -1.
+     int toolbarButtonAt(int x, int y) const;
+     QSize toolbarSize() const;
++    // pixels between the top of the stream and the toolbar (a Mac's notch and menu bar in fullscreen)
++    void setToolbarTop(int top) { m_ToolbarTop = top; }
++    int toolbarTop() const { return m_ToolbarTop; }
+ 
+ private:
+     void notifyOverlayUpdated(OverlayType type);
+@@ -60,6 +63,7 @@ private:
+     QVector<bool> m_ToolbarLit;
+     QVector<QPair<int, int>> m_ToolbarRanges;  // each button's [x0, x1) in the toolbar surface
+     QSize m_ToolbarSize;
++    int m_ToolbarTop = 0;
+ 
+     struct {
+         bool enabled;
+-- 
+2.51.1.windows.1
+

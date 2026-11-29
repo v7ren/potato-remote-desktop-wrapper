@@ -22,7 +22,8 @@ With `SOLINEAR_CONTROL=1`, during `Moonlight stream <address> <app>`:
 The in-stream toolbar shows for 5 s once the launcher turns it on, then whenever the pointer reaches the top
 edge of the stream (or moves up near it: a windowed stream's pointer leaves through the title bar) and hides
 2.5 s after it leaves; clicks on it never reach the host. In gaming (relative) mouse mode there is no pointer to hover
-with: Ctrl+Alt+Shift+Z frees the mouse first. Drawn by the D3D11, DXVA2, Vulkan, SDL and Metal renderers
+with: Ctrl+Alt+Shift+T frees the mouse and shows the toolbar (a click on the stream captures it again). A
+fullscreen Mac stream draws it 44 points down, below the notch and the menu bar. Drawn by the D3D11, DXVA2, Vulkan, SDL and Metal renderers
 (not the old macOS AVSampleLayer one).
 
 Also with `SOLINEAR_CONTROL=1`: only the address given on the command line is used. Moonlight otherwise
