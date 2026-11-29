@@ -34,6 +34,9 @@ app/
 | `settings` | - | `{quality: "auto"|"smoother"|"sharper", display_mode: "borderless"|"fullscreen"|"windowed", reverse_scroll, match_keys, ai_control, ai_shell}` |
 | `save_settings` | same object | settings |
 | `set_ai` | `{control: bool, shell: bool}` | settings (shell is only on with control) |
+| `choose_inbox` | - | settings (`inbox`: where received files go; a folder picker) |
+| `send_files` | `{ip, name, paths: [str]}` | `{ok, files}`; sends in the background (`transfer` events `{ip, done, total}`, toasts) |
+| `pick_and_send` | `{ip, name, folder: bool}` | the OS picker, then send_files (`{ok: false}` if cancelled) |
 | `play` | `{ip, name, screen: str|null}` | `{ok, error: str|null}` |
 
 Events Rust -> UI: `toast` (string), `state-changed` (no payload: call `state` again).
@@ -112,3 +115,11 @@ controlling device, `solinear mcp` is an MCP server over stdio with the tools `l
 `run`; it reaches hosts through the running Solinear (control.json in its data folder). Add it to Claude Code:
 `claude mcp add solinear -- "C:\Program Files\Solinear\solinear.exe" mcp` (on a Mac:
 `/Applications/Solinear.app/Contents/MacOS/solinear`).
+
+## Clipboard and files
+
+Every host agent also answers its owner's other devices on `POST /clip/get` (`{text}`), `/clip/set` (`{text}`) and
+`/file/put` (one chunk of a file: `{id, path, offset, data (base64, at most 512 KB), last}`; the last chunk of a
+batch adds `from` and `batch_done`). `/info` says `"share": 1`. Files land in the receiver's Settings → Files
+folder, under the sender's relative path, never outside it and never over an existing file (files.rs). While
+streaming, the client keeps both clipboards' text the same (commands.rs: clip_loop).

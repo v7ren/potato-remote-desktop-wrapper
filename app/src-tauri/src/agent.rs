@@ -30,10 +30,22 @@ pub trait Hooks: Send + Sync {
     fn ai(&self, _op: &str, _body: &Value) -> (u16, Value) {
         err(404, "not found")
     }
+
+    /// Clipboard and files between the owner's devices: `op` is "clip/get", "clip/set" or "file/put".
+    fn share(&self, _op: &str, _body: &Value) -> (u16, Value) {
+        err(404, "not found")
+    }
 }
 
 /// Requests are small, but an `act` batch with typed text can pass 4 KB.
 pub const MAX_BODY: usize = 16 << 10;
+const SHARE: [&str; 3] = ["clip/get", "clip/set", "file/put"];
+
+/// How much of a request's body is read: file chunks and clipboard text are bigger (still read before the
+/// caller is checked, so only on those paths).
+pub fn body_cap(path: &str) -> usize {
+    if path == "/file/put" || path == "/clip/set" { crate::files::MAX_UPLOAD_BODY } else { MAX_BODY }
+}
 
 pub const ACTIONS: [&str; 7] = ["lock", "signout", "restart", "shutdown", "explorer", "taskmgr", "control"];
 
@@ -56,7 +68,8 @@ impl Agent {
             return (200, self.hooks.info());
         }
         let ai = path.strip_prefix("/ai/").filter(|op| ["screenshot", "act", "run"].contains(op));
-        if method != "POST" || (ai.is_none() && !["/pair", "/cancel", "/action", "/keys", "/screen"].contains(&path)) {
+        let share = path.strip_prefix('/').filter(|op| SHARE.contains(op));
+        if method != "POST" || (ai.is_none() && share.is_none() && !["/pair", "/cancel", "/action", "/keys", "/screen"].contains(&path)) {
             return err(404, "not found");
         }
         if self.owner.is_empty() || !login.is_some_and(|l| l.eq_ignore_ascii_case(&self.owner)) {
@@ -66,12 +79,15 @@ impl Agent {
             self.hooks.cancel(peer); // only ever the caller's own pending request
             return (200, json!({"status": true}));
         }
-        if body.len() > MAX_BODY {
+        if body.len() > body_cap(path) {
             return err(413, "too large");
         }
         let Ok(body) = serde_json::from_slice::<Value>(if body.is_empty() { b"{}" } else { body }) else {
             return err(400, "bad json");
         };
+        if let Some(op) = share {
+            return self.hooks.share(op, &body);
+        }
         if let Some(op) = ai {
             let (control, shell) = self.hooks.ai_allowed();
             if !control || (op == "run" && !shell) {
@@ -144,7 +160,8 @@ pub fn serve(addr: &str, agent: Arc<Agent>) -> std::io::Result<Running> {
             let agent = agent.clone();
             std::thread::spawn(move || {
                 let mut body = Vec::new();
-                let _ = req.as_reader().take(MAX_BODY as u64 + 1).read_to_end(&mut body);
+                let cap = body_cap(req.url()) as u64 + 1;
+                let _ = req.as_reader().take(cap).read_to_end(&mut body);
                 let peer = req.remote_addr().map(|a| a.ip().to_string()).unwrap_or_default();
                 let header = |n: &str| req.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(n)).map(|h| h.value.as_str().to_string());
                 let login = match &agent.secret {
@@ -207,6 +224,10 @@ mod tests {
             self.log.lock().unwrap().push(format!("ai:{op}"));
             (200, json!({"ok": true}))
         }
+        fn share(&self, op: &str, _body: &Value) -> (u16, Value) {
+            self.log.lock().unwrap().push(format!("share:{op}"));
+            (200, json!({"ok": true}))
+        }
     }
 
     struct T {
@@ -255,6 +276,19 @@ mod tests {
         let big = "x".repeat(MAX_BODY + 10);
         t.who(Some("owner@gmail.com"));
         assert_eq!(t.post("/ai/act", json!({"actions": [{"kind": "type", "text": big}]})).0, 413);
+    }
+
+    #[test]
+    fn clipboard_and_files_only_for_the_owner() {
+        let t = T::new();
+        assert_eq!(t.post("/clip/get", json!({})).0, 200);
+        let chunk = "x".repeat(MAX_BODY * 4); // bigger than other requests may be
+        assert_eq!(t.post("/file/put", json!({"data": chunk})).0, 200);
+        assert_eq!(t.post("/clip/set", json!({"text": "x".repeat(crate::files::MAX_UPLOAD_BODY)})).0, 413);
+        t.who(Some("stranger@gmail.com"));
+        assert_eq!(t.post("/file/put", json!({})).0, 403);
+        assert_eq!(t.post("/clip/get", json!({})).0, 403);
+        assert_eq!(t.log(), ["share:clip/get", "share:file/put"]);
     }
 
     #[test]

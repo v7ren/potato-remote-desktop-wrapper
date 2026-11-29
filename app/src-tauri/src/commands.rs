@@ -2,6 +2,8 @@
 //! through `net::Net`.
 use crate::admin;
 use crate::autostart;
+use crate::clipboard;
+use crate::files;
 use crate::control;
 use crate::agent::{self, Agent, Hooks};
 use crate::apollo;
@@ -49,6 +51,8 @@ pub struct App {
     pub handle: OnceLock<tauri::AppHandle>,
     /// The tray menu's switches (tray.rs), kept in step with the window.
     pub tray: OnceLock<crate::tray::Switches>,
+    /// files other devices are sending here (files.rs)
+    receiver: files::Receiver,
 }
 
 type R = Result<Value, String>;
@@ -102,7 +106,7 @@ impl HostHooks {
 impl Hooks for HostHooks {
     fn info(&self) -> Value {
         json!({"name": self.name, "solinear": 1, "os": if MAC { "mac" } else { "windows" }, "screens": screens::list(),
-               "ai_control": self.ai_allowed().0})
+               "ai_control": self.ai_allowed().0, "share": 1})
     }
     fn submit(&self, pin: &str, name: &str, ip: &str) -> bool {
         apollo::submit_pin(&self.app.cfg.lock().unwrap().clone(), pin, name, ip)
@@ -137,6 +141,32 @@ impl Hooks for HostHooks {
     }
     fn screen(&self, id: &str) -> bool {
         self.reconfigure(|c| apollo::set_screen(&apollo::home(), c, id, MAC))
+    }
+    fn share(&self, op: &str, body: &Value) -> (u16, Value) {
+        match op {
+            "clip/get" => {
+                let text = clipboard::get().filter(|t| t.len() <= clipboard::MAX).unwrap_or_default();
+                (200, json!({"text": text}))
+            }
+            "clip/set" => match body["text"].as_str() {
+                Some(t) if t.len() <= clipboard::MAX => (200, json!({"ok": clipboard::set(t)})),
+                _ => (400, json!({"error": "bad text"})),
+            },
+            _ => {
+                let inbox = files::inbox(&self.app.cfg.lock().unwrap());
+                match self.app.receiver.put(&inbox, body) {
+                    Ok(v) => {
+                        if let Some(n) = body["batch_done"].as_u64() {
+                            let from = body["from"].as_str().unwrap_or("another device");
+                            let what = if n == 1 { "a file".to_string() } else { format!("{n} files") };
+                            self.app.toast(&format!("Received {what} from {from} → {}", inbox.display()));
+                        }
+                        (200, v)
+                    }
+                    Err(e) => (400, json!({"error": e})),
+                }
+            }
+        }
     }
     fn ai_allowed(&self) -> (bool, bool) {
         let c = self.app.cfg.lock().unwrap();
@@ -185,6 +215,7 @@ impl App {
             next_id: AtomicU64::new(1),
             handle: OnceLock::new(),
             tray: OnceLock::new(),
+            receiver: files::Receiver::default(),
         })
     }
 
@@ -312,6 +343,12 @@ impl App {
             "toolbar_end" => self.toolbar_end(),
             "toolbar_drag_end" => self.toolbar_drag_end(a["x"].as_f64().ok_or("missing x")?, a["y"].as_f64().ok_or("missing y")?),
             "toolbar_pos" => Ok(self.cfg.lock().unwrap().get("toolbar_pos").cloned().unwrap_or(Value::Null)),
+            "toolbar_send" => {
+                let (ip, name) = self.session.lock().unwrap().as_ref().map(|s| (s.ip.clone(), s.name.clone())).ok_or("No stream.")?;
+                let (app, folder) = (self.clone(), a["folder"] == true);
+                std::thread::spawn(move || app.pick_and_send(ip, name, folder)); // the menu closes; the picker stays
+                Ok(json!({"ok": true}))
+            }
             "ai_hosts" => self.ai_hosts(),
             "ai_call" => self.ai_call(&s("ip")?, &s("op")?, &a["body"]),
             _ => Err("unknown command".into()),
@@ -497,7 +534,98 @@ impl App {
         let b = |k, d| c.get(k).and_then(Value::as_bool).unwrap_or(d);
         Ok(json!({"quality": s("quality", "auto"), "display_mode": s("display_mode", moonlight::DEFAULT_DISPLAY_MODE),
                   "reverse_scroll": b("reverse_scroll", false), "match_keys": b("match_keys", true),
-                  "ai_control": b("ai_control", false), "ai_shell": b("ai_shell", false)}))
+                  "ai_control": b("ai_control", false), "ai_shell": b("ai_shell", false),
+                  "inbox": files::inbox(&c).to_string_lossy()}))
+    }
+
+    /// Pick the folder files from other devices are saved to.
+    pub fn choose_inbox(self: &Arc<Self>) -> R {
+        if let Some(dir) = files::pick(true).into_iter().next() {
+            self.save_cfg(|c| {
+                c.insert("inbox".into(), dir.into());
+            });
+        }
+        self.settings()
+    }
+
+    /// Send files/folders to the device at `ip` (in the background; toasts say how it went).
+    pub fn send_files(self: &Arc<Self>, ip: String, name: String, paths: Vec<String>) -> R {
+        let list = files::walk(&paths);
+        if list.is_empty() {
+            return Err("Nothing to send there.".into());
+        }
+        let (app, count) = (self.clone(), list.len());
+        std::thread::spawn(move || {
+            let n = list.len();
+            let what = if n == 1 { list[0].1.clone() } else { format!("{n} files") };
+            app.toast(&format!("Sending {what} to {name}…"));
+            let post = |b: Value| match app.net.agent("POST", &ip, "/file/put", Some(b), Duration::from_secs(60))? {
+                (200, v) => Ok(v),
+                (404, _) => Err(format!("{name}'s Solinear is too old to receive files: update it.")),
+                (_, v) => Err(v["error"].as_str().unwrap_or("refused").to_string()),
+            };
+            let last = Mutex::new(std::time::Instant::now());
+            let progress = |done: u64, total: u64| {
+                let mut t = last.lock().unwrap();
+                if t.elapsed() > Duration::from_millis(300) || done == total {
+                    *t = std::time::Instant::now();
+                    app.emit("transfer", json!({"ip": ip, "done": done, "total": total}));
+                }
+            };
+            match files::send(&list, &moonlight::hostname(), &post, &progress) {
+                Ok(_) => app.toast(&format!("Sent {what} to {name}")),
+                Err(e) => app.toast(&format!("Couldn't send to {name}: {e}")),
+            }
+            app.emit("transfer", json!({"ip": ip, "done": 0, "total": 0}));
+        });
+        Ok(json!({"ok": true, "files": count}))
+    }
+
+    /// The picker, then send_files. `folder`: pick one folder instead of files.
+    pub fn pick_and_send(self: &Arc<Self>, ip: String, name: String, folder: bool) -> R {
+        let paths = files::pick(folder);
+        if paths.is_empty() {
+            return Ok(json!({"ok": false})); // cancelled
+        }
+        self.send_files(ip, name, paths)
+    }
+
+    /// While streaming: keep this device's clipboard text and the host's the same, both ways. Stops with the
+    /// stream, or at once if the host's Solinear can't (an older version).
+    fn clip_loop(self: &Arc<Self>, id: u64, ip: String) {
+        let app = self.clone();
+        std::thread::spawn(move || {
+            let remote = |app: &Arc<App>| match app.net.agent("POST", &ip, "/clip/get", Some(json!({})), Duration::from_secs(5)) {
+                Ok((200, v)) => Ok(v["text"].as_str().map(clipboard::norm)),
+                Ok((404, _)) => Err(()), // an older host
+                _ => Ok(None),           // a hiccup: try again next round
+            };
+            let mut last_local = clipboard::get().map(|t| clipboard::norm(&t));
+            let Ok(mut last_remote) = remote(&app) else { return };
+            loop {
+                std::thread::sleep(Duration::from_millis(700));
+                if !app.session.lock().unwrap().as_ref().is_some_and(|s| s.id == id) {
+                    return;
+                }
+                let local = clipboard::get().map(|t| clipboard::norm(&t));
+                if local.is_some() && local != last_local {
+                    last_local = local.clone();
+                    let text = local.unwrap_or_default();
+                    if Some(&text) != last_remote.as_ref() && text.len() <= clipboard::MAX {
+                        let _ = app.net.agent("POST", &ip, "/clip/set", Some(json!({"text": text})), Duration::from_secs(5));
+                        last_remote = Some(text);
+                    }
+                }
+                let Ok(r) = remote(&app) else { return };
+                if r.is_some() && r != last_remote {
+                    last_remote = r.clone();
+                    let text = r.unwrap_or_default();
+                    if Some(&text) != last_local.as_ref() && clipboard::set(&text) {
+                        last_local = Some(text);
+                    }
+                }
+            }
+        });
     }
 
     /// Whether AI agents on the owner's other devices may use this computer (control.rs); commands need both.
@@ -622,6 +750,10 @@ impl App {
             });
         }
         self.spawn_overlay(false); // the floating toolbar window
+        let ip_now = self.session.lock().unwrap().as_ref().filter(|s| s.id == id).map(|s| s.ip.clone());
+        if let Some(ip) = ip_now {
+            self.clip_loop(id, ip);
+        }
         let app = self.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(1));
@@ -827,6 +959,9 @@ commands! {
     update_check();
     update_install();
     set_ai(control: bool, shell: bool);
+    choose_inbox();
+    send_files(ip: String, name: String, paths: Vec<String>);
+    pick_and_send(ip: String, name: String, folder: bool);
 }
 
 #[cfg(test)]

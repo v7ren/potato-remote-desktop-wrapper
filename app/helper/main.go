@@ -451,9 +451,14 @@ func (a *app) routes() http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		// buffered, so the request carries a Content-Length: older (Python) agents ignore chunked bodies
-		body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+		// 1 MB: a file chunk (files.rs) or clipboard text; past that refuse, never pass on a cut-off body
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20+1))
 		if err != nil {
 			writeJSON(w, 400, map[string]any{"error": "bad body"})
+			return
+		}
+		if len(body) > 1<<20 {
+			writeJSON(w, 413, map[string]any{"error": "too large"})
 			return
 		}
 		req, _ := http.NewRequestWithContext(ctx, r.Method, u, bytes.NewReader(body))

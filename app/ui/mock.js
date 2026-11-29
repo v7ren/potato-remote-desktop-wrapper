@@ -4,7 +4,7 @@
   let st = { signed_in: false, account: "ren@example.com", device_name: "Ren-MacBook", is_host: false, can_host: true, mac: false, missing: [], error: null, start_at_login: false };
   let settings = { quality: "auto", display_mode: "borderless", reverse_scroll: false, match_keys: true, ai_control: false, ai_shell: false };
   const hosts = [
-    { name: "Ren-pc", ip: "100.64.0.2", os: "windows", online: true, direct: true, ms: 12, this_device: true,
+    { name: "Ren-pc", ip: "100.64.0.2", os: "windows", online: true, direct: true, ms: 12, this_device: true, share: 1,
       screens: [{ id: "\\\\.\\DISPLAY1", name: "Display 1", w: 2560, h: 1440, primary: true }, { id: "\\\\.\\DISPLAY2", name: "Display 2", w: 1920, h: 1080, primary: false }] },
     { name: "Studio Mac", ip: "100.64.0.3", os: "mac", online: false, direct: false, ms: null, screens: [{ id: "1", name: "Built-in", w: 3024, h: 1964, primary: true }] },
   ];
@@ -25,6 +25,9 @@
     hosts: () => hosts,
     settings: () => settings,
     save_settings: (s) => (settings = s),
+  choose_inbox: () => (settings = { ...settings, inbox: "C:\\Users\\me\\Downloads\\Solinear" }),
+  pick_and_send: () => ({ ok: true, files: 2 }),
+  send_files: () => ({ ok: true, files: 1 }),
   set_ai: ({ control, shell }) => (settings = { ...settings, ai_control: control, ai_shell: control && shell }),
     update_check: () => ({ current: 41, available: q.has("update") ? 42 : null }),
     update_install: () => new Promise(() => {}),

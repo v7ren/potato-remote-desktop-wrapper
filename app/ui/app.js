@@ -174,6 +174,20 @@ function hostCard(host) {
     : h("span.single", {}, "Single display");
   const err = h("div.err", { role: "alert", hidden: !ui.error }, h("span.led.red"), h("span", {}, ui.error || ""));
   const stage = h("div.stage", { "aria-live": "polite", hidden: true }, h("span.spin"), h("span", {}, ""));
+  // send files: buttons, or drop files/folders on the card (see the drag-drop listener below)
+  const xfer = h("div.stage", { "aria-live": "polite", hidden: true }, h("span.spin"), h("span", {}, ""));
+  const send = (folder) => invoke("pick_and_send", { ip: host.ip, name: host.name, folder }).catch((e) => toast("Couldn't send: " + e));
+  const sendRow = host.online && host.share
+    ? h("div.files", {},
+        h("span.mono.tiny", {}, "FILES"),
+        Object.assign(h("button.btn-line", { title: `Pick files to send to ${host.name}` }, "Send files"), { onclick: () => send(false) }),
+        Object.assign(h("button.btn-line", { title: `Pick a folder to send to ${host.name}` }, "Send folder"), { onclick: () => send(true) }),
+        h("span.muted.tiny.hint", {}, "or drop them here"))
+    : null;
+  ui.transfer = (done, total) => {
+    xfer.hidden = !total;
+    xfer.lastChild.textContent = total ? `Sending… ${Math.floor((done / total) * 100)}% of ${mb(total)}` : "";
+  };
   ui.repaint = () => paint();
   const btn = h("button.btn" + (streaming ? ".stop" : ""), {});
   const paint = () => {
@@ -197,7 +211,7 @@ function hostCard(host) {
     ui.busy = false; paint();
   };
   paint();
-  return h("div.card.host" + (host.online ? "" : ".off"), {},
+  return h("div.card.host" + (host.online ? "" : ".off"), { "data-ip": host.share && host.online ? host.ip : null, "data-name": host.name },
     h("div.top", {},
       h("div.os", {}, icon(host.os === "mac" ? "i-mac" : "i-win")),
       h("div.grow", {},
@@ -207,8 +221,28 @@ function hostCard(host) {
         h("span.badge", {}, badge))),
     h("div.bottom", {}, pick, btn),
     stage,
+    sendRow,
+    xfer,
     err);
 }
+const mb = (n) => n >= 1 << 30 ? (n / (1 << 30)).toFixed(1) + " GB" : n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
+
+// files dropped on a device card go to that device (where the OS lets them in: an app running as administrator
+// on Windows gets no drops from normal windows, so there it's the buttons)
+try {
+  window.__TAURI__.webview.getCurrentWebview().onDragDropEvent((e) => {
+    const p = e.payload;
+    const at = (pos) => pos && document.elementFromPoint(pos.x / devicePixelRatio, pos.y / devicePixelRatio)?.closest(".card.host[data-ip]");
+    for (const c of document.querySelectorAll(".card.drop")) c.classList.remove("drop");
+    if (p.type === "over" || p.type === "enter") at(p.position)?.classList.add("drop");
+    if (p.type === "drop") {
+      const card = at(p.position);
+      if (!card) return toast("Drop files on a device to send them there.");
+      invoke("send_files", { ip: card.dataset.ip, name: card.dataset.name, paths: p.paths }).catch((err) => toast("Couldn't send: " + err));
+    }
+  });
+} catch (e) { /* the browser mock: no drops */ }
+listen("transfer", (e) => hostUi.get(e.payload.ip)?.transfer?.(e.payload.done, e.payload.total));
 
 // ---------- settings ----------
 let settings = {};
@@ -220,7 +254,11 @@ function paintSettings() {
     for (const b of seg.children) b.setAttribute("aria-pressed", String(settings[seg.dataset.key] === b.dataset.v));
   for (const id of ["reverse_scroll", "match_keys", "ai_control", "ai_shell"]) $(id).setAttribute("aria-checked", String(!!settings[id]));
   $("ai_shell").disabled = !settings.ai_control;
+  $("inbox").value = settings.inbox || "";
 }
+$("inboxBtn").onclick = async () => {
+  try { settings = await invoke("choose_inbox"); paintSettings(); } catch (e) { toast("Couldn't change the folder: " + e); }
+};
 for (const seg of document.querySelectorAll("#page-settings .seg"))
   for (const b of seg.children) b.onclick = () => { settings[seg.dataset.key] = b.dataset.v; paintSettings(); save(); };
 for (const id of ["reverse_scroll", "match_keys"]) $(id).onclick = () => { settings[id] = !settings[id]; paintSettings(); save(); };
