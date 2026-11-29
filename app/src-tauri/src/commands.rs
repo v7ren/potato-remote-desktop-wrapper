@@ -32,6 +32,8 @@ struct Session {
     ctl: Option<moonlight::Ctl>,
     /// what a starting stream is doing (patched Moonlight's stage lines); None once video flows
     stage: Option<String>,
+    /// gaming mode (captured mouse), as the patched Moonlight reports it
+    gaming: bool,
 }
 
 pub struct App {
@@ -269,6 +271,10 @@ impl App {
             s.stage = None;
             drop(g);
             return self.emit("session-changed", ());
+        }
+        if let Some(on) = line.strip_prefix("game ").or_else(|| line.strip_prefix("toolbar game ")) {
+            s.gaming = on == "on"; // the floating toolbar picks it up from toolbar_info
+            return;
         }
         // the floating toolbar window (draggable, see-through) is used, not Moonlight's in-stream one ("toolbar" command)
         if let Some(n) = line.strip_prefix("toolbar screen ").and_then(|n| n.parse::<usize>().ok()) {
@@ -578,6 +584,7 @@ impl App {
             id, ip, addr, name, os: info["os"].as_str().unwrap_or("windows").into(), screens,
             current_screen: chosen.map(|c| c.id).unwrap_or_default(), opts, child, ctl,
             stage: in_stream_toolbar.then(|| "Opening the stream".to_string()),
+            gaming: false,
         });
         drop(slot);
         if let Some(n) = live {
@@ -645,7 +652,7 @@ impl App {
     }
 
     fn info_of(s: &Session) -> Value {
-        json!({"name": s.name, "ip": s.ip, "os": s.os, "screens": s.screens, "current_screen": s.current_screen,
+        json!({"name": s.name, "ip": s.ip, "os": s.os, "screens": s.screens, "current_screen": s.current_screen, "gaming": s.gaming,
                "opts": {"quality": s.opts.quality, "size": size_text(s.opts.size), "fps": s.opts.fps,
                         "hdr": s.opts.hdr, "display_mode": s.opts.display_mode}})
     }

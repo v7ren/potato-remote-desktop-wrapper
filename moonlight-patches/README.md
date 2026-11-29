@@ -13,6 +13,7 @@ With `SOLINEAR_CONTROL=1`, during `Moonlight stream <address> <app>`:
 | out | `error <text>` | a launch or stage failure, as Moonlight would show it |
 | out | `ok <command>` / `unknown <command>` | reply to each command |
 | out | `ended` | the stream is over |
+| out | `game on` / `game off` | gaming mode (captured mouse) changed, by key, toolbar or `combo mouse-mode` |
 | in (stdin) | `combo <name>` | one of Moonlight's own Ctrl+Alt+Shift actions: `fullscreen`, `mouse-mode`, `stats`, `ungrab`, `minimize`, `paste`, `quit` |
 | in | `screen <1-12>` | presses Ctrl+Alt+Shift+F<n> on the host through the stream (Sunshine/Apollo: show display n) |
 | in | `quit` | end the stream |

@@ -1,0 +1,29 @@
+From 36771ded24a363947a182e9dd0e276df46baee32 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <totallynotbedlessnoob@gmail.com>
+Date: Mon, 30 Nov 2026 04:55:12 +0800
+Subject: [PATCH] Solinear: report gaming mode on/off (game on|off)
+
+---
+ app/streaming/input/keyboard.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/app/streaming/input/keyboard.cpp b/app/streaming/input/keyboard.cpp
+index e5d5f4b..20d2c36 100644
+--- a/app/streaming/input/keyboard.cpp
++++ b/app/streaming/input/keyboard.cpp
+@@ -113,6 +113,12 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
+ 
+         // Recapture input
+         setCaptureActive(true);
++
++        // Solinear: tell the launcher, so its toolbar's GAME button shows the real state (key, toolbar or command)
++        if (qEnvironmentVariableIsSet("SOLINEAR_CONTROL")) {
++            fputs(m_AbsoluteMouseMode ? "game off\n" : "game on\n", stdout);
++            fflush(stdout);
++        }
+         break;
+ 
+     case KeyComboToggleCursorHide:
+-- 
+2.51.1.windows.1
+

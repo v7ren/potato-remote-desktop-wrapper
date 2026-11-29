@@ -64,7 +64,7 @@ function push(v) { stack.push(typeof v === "function" ? v() : v); render(); }
 function pop() { stack.pop(); stack.length ? render() : closeMenu(); }
 const MENU_ONLY = !!window.__SOLINEAR_MENU;  // opened from the in-stream toolbar's MORE: no pill, gone with the menu
 function closeMenu() { if (MENU_ONLY) return call("toolbar_quit"); stack = []; $("panel").hidden = true; $("menuBtn").setAttribute("aria-expanded", "false"); fit(); $("menuBtn").focus(); }
-function openMenu() { stack = [views.root()]; $("menuBtn").setAttribute("aria-expanded", "true"); render(); }
+function openMenu() { $("tip").hidden = true; stack = [views.root()]; $("menuBtn").setAttribute("aria-expanded", "true"); render(); }
 
 function render() {
   const v = stack[stack.length - 1], p = $("panel");
@@ -105,10 +105,32 @@ $("panel").addEventListener("keydown", (e) => {
 $("menuBtn").onclick = () => ($("panel").hidden ? openMenu() : closeMenu());
 
 // ---- pill ----
-$("fullBtn").title = $("fullBtn").ariaLabel = `Fullscreen / window (${MOD}+X)`;
-$("gameBtn").title = `Gaming mode captures the mouse. ${MOD}+M toggles it.`;
+// hover hints under the pill (a native tooltip doesn't show while the stream has focus)
+const tips = {
+  fullBtn: () => `Fullscreen / window · <b>${MOD}+X</b>`,
+  gameBtn: () => gaming
+    ? `Gaming mode is <b>on</b>: the mouse is captured for games. <b>${MOD}+M</b> or click turns it off.`
+    : `Gaming mode is <b>off</b>. <b>${MOD}+M</b> or click turns it on (captures the mouse for 3D games).`,
+  menuBtn: () => "More: screens, quality, host actions, end session",
+};
+let tipFor = null;
+function showTip(id) {
+  tipFor = id;
+  if (!id || !$("panel").hidden) { $("tip").hidden = true; return fit(); }
+  $("tip").innerHTML = tips[id](); $("tip").hidden = false; fit();
+}
+for (const id of Object.keys(tips)) {
+  $(id).addEventListener("mouseenter", () => showTip(id));
+  $(id).addEventListener("mouseleave", () => showTip(null));
+}
+$("fullBtn").ariaLabel = "Fullscreen / window";
 $("fullBtn").onclick = () => call("toolbar_combo", { key: "x" });
-const setGaming = (on) => { gaming = on; $("gameBtn").setAttribute("aria-pressed", String(on)); };
+const setGaming = (on) => {
+  gaming = on; $("gameBtn").setAttribute("aria-pressed", String(on));
+  $("gameBtn").ariaLabel = `Gaming mode ${on ? "on" : "off"} (${MOD}+M)`;
+  if (tipFor === "gameBtn") showTip("gameBtn");
+};
+setGaming(false);
 $("gameBtn").onclick = () => { setGaming(!gaming); call("toolbar_combo", { key: "m" }); };
 listen("gaming-mode", (e) => setGaming(!!e.payload));
 

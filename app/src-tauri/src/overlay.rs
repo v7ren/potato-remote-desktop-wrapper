@@ -8,7 +8,7 @@
 //! path for both platforms keeps it simple. It exits by itself once the main app has no stream any more.
 use serde_json::{json, Value};
 use std::time::Duration;
-use tauri::{LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Emitter, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub const ENV: &str = "SOLINEAR_CTL";
 /// Set: just the menu (opened from the in-stream toolbar's MORE), no pill; the process ends with the menu.
@@ -108,12 +108,21 @@ pub fn run() {
             let _ = win;
             // stream ended (or the main app is gone): close
             let h = app.handle().clone();
-            std::thread::spawn(move || loop {
-                std::thread::sleep(Duration::from_secs(1));
-                let c = h.state::<Ctl>();
-                if forward(&c, "toolbar_info", &json!({})).is_err() {
-                    h.exit(0);
-                    break;
+            std::thread::spawn(move || {
+                let mut gaming = None;
+                loop {
+                    std::thread::sleep(Duration::from_millis(400));
+                    let c = h.state::<Ctl>();
+                    let Ok(info) = forward(&c, "toolbar_info", &json!({})) else {
+                        h.exit(0);
+                        break;
+                    };
+                    // gaming mode changed (GAME, Ctrl+Alt+Shift+M): light the button to match
+                    let now = info["gaming"].as_bool();
+                    if now.is_some() && now != gaming {
+                        gaming = now;
+                        let _ = h.emit("gaming-mode", now);
+                    }
                 }
             });
             Ok(())
