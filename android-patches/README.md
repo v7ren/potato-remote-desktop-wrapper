@@ -62,7 +62,7 @@ $env:JAVA_HOME='C:\Program Files\Java\jdk-17'; $env:PATH="$env:USERPROFILE\go-sd
 1. The network library (from `app/helper`; once: `go install golang.org/x/mobile/cmd/gomobile@latest golang.org/x/mobile/cmd/gobind@latest` and `gomobile init`):
 
    ```powershell
-   gomobile bind -target=android/arm64,android/amd64 -androidapi 24 -javapkg com.solinear -trimpath -ldflags='-s -w' -o E:\solinear-android\aar\solinearnet.aar ./mobile
+   gomobile bind '-target=android/arm64,android/amd64' -androidapi 24 -javapkg com.solinear -trimpath -ldflags='-s -w' -o E:\solinear-android\aar\solinearnet.aar ./mobile
    ```
 
    Don't `go mod tidy` in `app/helper`: nothing imports `golang.org/x/mobile`, so tidy drops it and `gomobile bind` fails.
@@ -82,10 +82,17 @@ $env:JAVA_HOME='C:\Program Files\Java\jdk-17'; $env:PATH="$env:USERPROFILE\go-sd
 
 3. Install on a phone with USB debugging on: `adb install -r <apk>` (or copy the APK over and open it).
 
-Release build (package `com.solinear.client`, versionCode 400000+N, signed only when the keystore properties are
-given): `.\gradlew.bat --no-daemon assembleNonRootRelease -PsolinearBuild=<N> -PsolinearKeystore=<path>
--PsolinearKeystorePassword=<pw> -PsolinearKeyAlias=<alias> -PsolinearKeyPassword=<pw>`. No release key or publish
-step exists yet: where the key lives and who publishes is the owner's decision.
+Release (package `com.solinear.client`, versionCode 400000+N, signed with the release key):
+
+```powershell
+.\release.ps1            # build N = published build + 1 -> E:\solinear-android\release\Solinear.apk
+.\release.ps1 -Publish   # same, then create/update the android-build pre-release the app updates from
+```
+
+It rebuilds the network library, builds `assembleNonRootRelease` with the key, and checks the signature. The key is
+`E:\solinear-android\keys\solinear-release.jks` (+ `password.txt`), made once with keytool, never in the repo or on
+GitHub: **back that folder up**. Losing it means every phone has to uninstall once to take a build with a new key.
+A debug build (`com.solinear.client.debug`) and the release install side by side.
 
 To change the patch: commit on the `solinear` branch, then `git format-patch --binary v12.2..solinear -o <this folder>`
 (author email set to the `example.invalid` placeholder, as in `moonlight-patches/`).
