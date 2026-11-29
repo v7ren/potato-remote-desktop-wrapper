@@ -104,5 +104,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # two runs can finish out of order: never replace a newer build
+          cur=$(gh release view mac-build --json name --jq .name 2>/dev/null | sed -n 's/.*build //p')
+          if [ "${cur:-0}" -gt "$SOLINEAR_BUILD" ]; then echo "build $cur is newer, not publishing"; exit 0; fi
           gh release delete mac-build --cleanup-tag --yes || true
           gh release create mac-build Solinear-mac.zip --prerelease --target "$GITHUB_SHA" --title "Solinear for Mac · build $SOLINEAR_BUILD" --notes "Built from $GITHUB_SHA. Solinear on the Mac updates itself from this release."
