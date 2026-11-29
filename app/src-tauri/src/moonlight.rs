@@ -243,6 +243,14 @@ pub struct Opts {
     pub hdr: bool,
     pub size: (u32, u32),
     pub fps: u32,
+    /// Alt+Tab is sent as this key + Tab (the host's app switcher), e.g. Cmd+Tab on a Mac host; None: as is
+    pub alt_tab_vk: Option<u16>,
+}
+
+/// What Alt+Tab should press on the host: on a Mac host from a PC, Cmd. With matched keys the host turns Ctrl into
+/// Cmd, so send Ctrl; without, the Win key is the Mac's Cmd.
+pub fn alt_tab_vk(host_os: &str, match_keys: bool) -> Option<u16> {
+    (host_os == "mac" && !MAC).then_some(if match_keys { 0xA2 } else { 0x5B })
 }
 
 /// A Mac gets a normal window: borderless there has no title bar and no Space of its own (it can't be swiped to);
@@ -259,6 +267,7 @@ pub fn default_opts(cfg: &Cfg, screen: Option<&Screen>) -> Opts {
         hdr: false,
         size: screen.map_or((cw, ch), |s| quality::fit(s.w, s.h, cw, ch)),
         fps,
+        alt_tab_vk: None,
     }
 }
 
@@ -306,6 +315,9 @@ pub fn stream(addr: &str, o: &Opts, direct: bool, on_line: OnLine) -> std::io::R
     let kbps = quality::bitrate_kbps(o.size.0, o.size.1, o.fps, direct, &o.quality);
     let flags = quality::flags(o.size.0, o.size.1, o.fps, kbps, &o.display_mode, o.reverse_scroll, o.hdr);
     let mut c = command(&stream_args(addr, flags));
+    if let Some(vk) = o.alt_tab_vk {
+        c.env("SOLINEAR_ALT_TAB", format!("{vk:#x}")); // patch 0006
+    }
     if !patched() {
         return Ok((c.spawn()?, None));
     }
@@ -472,6 +484,16 @@ mod tests {
         assert_eq!(ctl_command("f2").as_deref(), Some("screen 2"));
         assert_eq!(ctl_command("f13"), None);
         assert_eq!(ctl_command("nope"), None);
+    }
+
+    #[test]
+    fn alt_tab_becomes_cmd_tab_only_from_a_pc_to_a_mac() {
+        if MAC {
+            return;
+        }
+        assert_eq!(alt_tab_vk("mac", true), Some(0xA2)); // Ctrl, which the host turns into Cmd
+        assert_eq!(alt_tab_vk("mac", false), Some(0x5B)); // Win = Cmd on a Mac
+        assert_eq!(alt_tab_vk("windows", true), None);
     }
 
     #[test]

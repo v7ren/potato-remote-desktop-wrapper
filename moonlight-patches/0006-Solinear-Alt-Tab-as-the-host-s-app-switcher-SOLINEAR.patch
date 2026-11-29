@@ -1,0 +1,98 @@
+From 203afc39c97d340d063155689424eaa638a4e072 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <totallynotbedlessnoob@gmail.com>
+Date: Mon, 30 Nov 2026 04:10:34 +0800
+Subject: [PATCH] Solinear: Alt+Tab as the host's app switcher
+ (SOLINEAR_ALT_TAB)
+
+---
+ app/streaming/input/input.cpp    |  2 ++
+ app/streaming/input/input.h      |  3 +++
+ app/streaming/input/keyboard.cpp | 38 ++++++++++++++++++++++++++++++++
+ 3 files changed, 43 insertions(+)
+
+diff --git a/app/streaming/input/input.cpp b/app/streaming/input/input.cpp
+index 2597f99..d29a8aa 100644
+--- a/app/streaming/input/input.cpp
++++ b/app/streaming/input/input.cpp
+@@ -15,6 +15,8 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
+       m_SwapMouseButtons(prefs.swapMouseButtons),
+       m_ReverseScrollDirection(prefs.reverseScrollDirection),
+       m_SwapFaceButtons(prefs.swapFaceButtons),
++      m_AltTabVk(qEnvironmentVariableIntValue("SOLINEAR_ALT_TAB")),
++      m_AltTabbing(false),
+       m_MouseWasInVideoRegion(false),
+       m_PendingMouseButtonsAllUpOnVideoRegionLeave(false),
+       m_PointerRegionLockActive(false),
+diff --git a/app/streaming/input/input.h b/app/streaming/input/input.h
+index 1c602b5..965573d 100644
+--- a/app/streaming/input/input.h
++++ b/app/streaming/input/input.h
+@@ -219,6 +219,9 @@ private:
+     bool m_SwapMouseButtons;
+     bool m_ReverseScrollDirection;
+     bool m_SwapFaceButtons;
++    // Solinear: Alt+Tab is sent as this key (VK) + Tab, the host's app switcher (Cmd+Tab on a Mac); 0 = off
++    int m_AltTabVk;
++    bool m_AltTabbing;
+ 
+     bool m_NeedsManualCaptureOnLeave;
+     bool m_MouseWasInVideoRegion;
+diff --git a/app/streaming/input/keyboard.cpp b/app/streaming/input/keyboard.cpp
+index 33a3f1f..e5d5f4b 100644
+--- a/app/streaming/input/keyboard.cpp
++++ b/app/streaming/input/keyboard.cpp
+@@ -537,6 +537,39 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
+     keyCode |= 0x8000;
+     flags = shouldNotConvertToScanCodeOnServer ? SS_KBE_FLAG_NON_NORMALIZED : 0;
+ 
++    // Solinear: Alt+Tab as the host's app switcher. On the first Tab with Alt held, lift Alt on the host and hold
++    // the switcher key (SOLINEAR_ALT_TAB) instead, until Alt comes up; more Tabs (and Shift+Tab) step through.
++    if (m_AltTabVk != 0) {
++        int vk = keyCode & 0xFF;
++        bool isAlt = vk == 0xA4 || vk == 0xA5 || vk == 0x12;
++        char swapMod = m_AltTabVk == 0xA2 || m_AltTabVk == 0xA3 || m_AltTabVk == 0x11 ? MODIFIER_CTRL : MODIFIER_META;
++        if (event->state == SDL_PRESSED && vk == 0x09 && (event->keysym.mod & KMOD_ALT) && !m_AltTabbing) {
++            QList<uint32_t> alts;
++            for (auto k : std::as_const(m_KeysDown)) {
++                int kvk = GET_KEYPRESS_CODE(k) & 0xFF;
++                if (kvk == 0xA4 || kvk == 0xA5 || kvk == 0x12) {
++                    LiSendKeyboardEvent2(GET_KEYPRESS_CODE(k), KEY_ACTION_UP, 0, GET_KEYPRESS_FLAGS(k));
++                    alts.append(k);
++                }
++            }
++            for (uint32_t k : alts) {
++                m_KeysDown.remove(k);
++            }
++            LiSendKeyboardEvent2(0x8000 | m_AltTabVk, KEY_ACTION_DOWN, swapMod, 0);
++            m_AltTabbing = true;
++        }
++        if (m_AltTabbing) {
++            if (isAlt) {
++                if (event->state == SDL_RELEASED) {
++                    LiSendKeyboardEvent2(0x8000 | m_AltTabVk, KEY_ACTION_UP, 0, 0);
++                    m_AltTabbing = false;
++                }
++                return; // the host already saw Alt come up
++            }
++            modifiers = (modifiers & ~MODIFIER_ALT) | swapMod;
++        }
++    }
++
+     // Track the key state so we always know which keys are down
+     if (event->state == SDL_PRESSED) {
+         m_KeysDown.insert(MAKE_KEYPRESS_STATE(keyCode, modifiers, flags));
+@@ -554,6 +587,11 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
+ 
+ void SdlInputHandler::raiseAllKeys()
+ {
++    if (m_AltTabbing) {
++        LiSendKeyboardEvent2(0x8000 | m_AltTabVk, KEY_ACTION_UP, 0, 0);
++        m_AltTabbing = false;
++    }
++
+     if (m_KeysDown.isEmpty()) {
+         return;
+     }
+-- 
+2.51.1.windows.1
+

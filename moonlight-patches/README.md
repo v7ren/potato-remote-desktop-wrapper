@@ -32,6 +32,9 @@ probes every address the host reports (LAN, other networks) and can stream aroun
 `Moonlight pair <address> --pin <pin>` with `SOLINEAR_CONTROL=1` opens no window: it prints `pairing`, then
 `paired` (exit 0) or `error <text>` (exit 1). The launcher enters the PIN on the host itself.
 
+`SOLINEAR_ALT_TAB=<vk>` (e.g. `0xa2`, any `SOLINEAR_CONTROL` setting): Alt+Tab reaches the host as that key + Tab,
+its app switcher. A PC streaming a Mac sends Cmd+Tab this way (Ctrl, which the host maps to Cmd, or the Win key).
+
 Leave stderr alone (not redirected): Moonlight then writes its log to a file as usual.
 
 ## Build (Windows x64)
