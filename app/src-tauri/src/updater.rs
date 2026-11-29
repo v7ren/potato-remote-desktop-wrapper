@@ -71,7 +71,11 @@ rm -rf "$3.old"
 if mv "$3" "$3.old"; then
   if mv "$2" "$3"; then rm -rf "$3.old"; else mv "$3.old" "$3"; fi
 fi
-xattr -dr com.apple.quarantine "$3" 2>/dev/null; open "$3""#; // never leaves the Mac without an app
+xattr -dr com.apple.quarantine "$3" 2>/dev/null
+tccutil reset ScreenCapture app.solinear >/dev/null 2>&1; tccutil reset Accessibility app.solinear >/dev/null 2>&1
+open "$3""#; // never leaves the Mac without an app
+    // tccutil: each build is signed afresh, so macOS keeps the old build's Screen Recording/Accessibility entries,
+    // which the new one can't use, and won't ask again until they're cleared; cleared, it asks on first use
     std::process::Command::new("/bin/sh").args(["-c", script, "solinear-update"])
         .arg(std::process::id().to_string()).arg(new).arg(old)
         .spawn().map(drop).map_err(|e| e.to_string())
