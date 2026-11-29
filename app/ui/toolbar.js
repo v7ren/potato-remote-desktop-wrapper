@@ -143,3 +143,12 @@ $("pill").addEventListener("pointerup", (e) => { if (e.target === $("pill")) cal
   paintScreens();
   if (MENU_ONLY) { $("pill").hidden = true; openMenu(); }
 })();
+
+// the MORE menu closes when you click away: on focus loss, or (if Windows kept focus on the stream) once the
+// pointer has been over the menu and leaves it
+if (MENU_ONLY) {
+  addEventListener("blur", () => call("toolbar_quit"));
+  let entered = false;
+  document.addEventListener("pointerover", () => { entered = true; });
+  document.documentElement.addEventListener("pointerleave", () => { if (entered && !document.hasFocus()) call("toolbar_quit"); });
+}
