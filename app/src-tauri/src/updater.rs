@@ -67,7 +67,11 @@ pub fn install() -> Result<(), String> {
 
 fn swap_later(new: &Path, old: &Path) -> Result<(), String> {
     let script = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.5; done
-rm -rf "$3" && mv "$2" "$3" && xattr -dr com.apple.quarantine "$3" 2>/dev/null; open "$3""#;
+rm -rf "$3.old"
+if mv "$3" "$3.old"; then
+  if mv "$2" "$3"; then rm -rf "$3.old"; else mv "$3.old" "$3"; fi
+fi
+xattr -dr com.apple.quarantine "$3" 2>/dev/null; open "$3""#; // never leaves the Mac without an app
     std::process::Command::new("/bin/sh").args(["-c", script, "solinear-update"])
         .arg(std::process::id().to_string()).arg(new).arg(old)
         .spawn().map(drop).map_err(|e| e.to_string())
