@@ -42,6 +42,10 @@ jobs:
   build:
     needs: moonlight
     runs-on: macos-latest
+    permissions:
+      contents: write  # publishes the "mac-build" release the app updates from
+    env:
+      SOLINEAR_BUILD: ${{ github.run_number }}  # the app's build number (updater.rs)
     steps:
       - uses: actions/checkout@v4
 
@@ -94,3 +98,11 @@ jobs:
         with:
           name: Solinear-mac
           path: Solinear-mac.zip
+
+      - name: Publish for the app's updater
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete mac-build --cleanup-tag --yes || true
+          gh release create mac-build Solinear-mac.zip --prerelease --target "$GITHUB_SHA" --title "Solinear for Mac · build $SOLINEAR_BUILD" --notes "Built from $GITHUB_SHA. Solinear on the Mac updates itself from this release."

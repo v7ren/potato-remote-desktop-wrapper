@@ -13,6 +13,7 @@ mod quality;
 mod screens;
 mod store;
 mod tray;
+mod updater;
 
 use commands::*;
 use std::sync::Arc;
@@ -66,7 +67,8 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            state, sign_in, switch_account, set_hosting, hosts, settings, save_settings, play, set_autostart, session, disconnect
+            state, sign_in, switch_account, set_hosting, hosts, settings, save_settings, play, set_autostart, session, disconnect,
+            update_check, update_install
         ])
         .build(context())
         .expect("failed to build Solinear")

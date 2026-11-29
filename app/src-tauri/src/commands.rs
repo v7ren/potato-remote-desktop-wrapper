@@ -681,6 +681,19 @@ impl App {
         })
     }
 
+    pub fn update_check(self: &Arc<Self>) -> R {
+        Ok(crate::updater::check())
+    }
+
+    /// Download the newer Mac build, then quit: a script swaps the app and reopens it.
+    pub fn update_install(self: &Arc<Self>) -> R {
+        crate::updater::install()?;
+        if let Some(h) = self.handle.get() {
+            h.exit(0);
+        }
+        Ok(json!({"ok": true}))
+    }
+
     pub fn disconnect(self: &Arc<Self>) -> R {
         self.toolbar_end()
     }
@@ -728,6 +741,8 @@ commands! {
     set_autostart(enabled: bool);
     session();
     disconnect();
+    update_check();
+    update_install();
 }
 
 #[cfg(test)]

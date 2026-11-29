@@ -235,6 +235,23 @@ listen("play-stage", (e) => {
   const ui = hostUi.get(e.payload.ip);
   if (ui) { ui.stage = e.payload.text; ui.repaint?.(); }
 });
+// ---------- updates (Mac builds from GitHub) ----------
+async function checkUpdate() {
+  const b = $("updateBtn");
+  let u;
+  try { u = await invoke("update_check"); } catch (e) { return; }
+  if (u.current != null && !$("version").textContent.includes("build")) $("version").textContent += " · build " + u.current;
+  b.hidden = !u.available;
+  if (!u.available || b.disabled) return;
+  b.replaceChildren(`UPDATE · BUILD ${u.available}`);
+  b.onclick = async () => {
+    b.disabled = true; b.replaceChildren(h("span.spin"), "DOWNLOADING");
+    try { await invoke("update_install"); }  // the app quits and reopens as the new build
+    catch (e) { toast("Couldn't update: " + e); b.disabled = false; checkUpdate(); }
+  };
+}
+checkUpdate();
+setInterval(checkUpdate, 6 * 3600 * 1000);
 window.__TAURI__.app?.getVersion?.().then(v => ($("version").textContent = "v" + v)).catch(() => {});
 go("devices");
 loadSettings();

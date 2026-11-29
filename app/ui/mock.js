@@ -25,6 +25,8 @@
     hosts: () => hosts,
     settings: () => settings,
     save_settings: (s) => (settings = s),
+    update_check: () => ({ current: 41, available: q.has("update") ? 42 : null }),
+    update_install: () => new Promise(() => {}),
     session: () => (q.has("live") ? { ip: "100.64.0.2", name: "Ren-pc", screen: 2, screens: 2 } : null),
     disconnect: () => ({ ok: true }),
     play: async ({ name }) => { await wait(1500); return name === "Studio Mac" ? { ok: false, error: "Studio Mac isn't reachable." } : { ok: true, error: null }; },
