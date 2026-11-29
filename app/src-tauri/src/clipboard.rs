@@ -75,6 +75,16 @@ pub fn set(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// On a real desktop (`cargo test real_clipboard -- --ignored`): puts the clipboard back afterwards.
+    #[test]
+    #[ignore]
+    fn real_clipboard() {
+        let was = super::get();
+        assert!(super::set("solinear ✓ line1\nline2"));
+        assert_eq!(super::norm(&super::get().unwrap()), "solinear ✓ line1\nline2");
+        super::set(&was.unwrap_or_default());
+    }
+
     #[test]
     fn line_endings_compare_equal() {
         assert_eq!(super::norm("a\r\nb\n"), super::norm("a\nb\n"));
