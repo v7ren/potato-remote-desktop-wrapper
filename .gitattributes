@@ -1,3 +1,4 @@
 *.sh text eol=lf
 apollo-patches/*.patch -text
 moonlight-patches/*.patch -text
+android-patches/*.patch -text

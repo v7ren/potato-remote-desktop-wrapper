@@ -1,0 +1,528 @@
+From 4b05621206e7a217406ae011dae62570a4d3b580 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Mon, 30 Nov 2026 07:00:37 +0800
+Subject: [PATCH] Solinear: own launcher (sign in, account's PCs, pair, stream
+ Desktop) over the embedded network library
+
+---
+ .gitignore                                    |   4 +-
+ app/build.gradle                              |  10 +-
+ app/src/main/AndroidManifest.xml              |  20 +-
+ .../java/com/solinear/DevicesActivity.java    | 322 ++++++++++++++++++
+ .../main/java/com/solinear/SolinearNet.java   |  62 ++++
+ app/src/nonRoot/AndroidManifest.xml           |   2 +-
+ 6 files changed, 408 insertions(+), 12 deletions(-)
+ create mode 100644 app/src/main/java/com/solinear/DevicesActivity.java
+ create mode 100644 app/src/main/java/com/solinear/SolinearNet.java
+
+diff --git a/.gitignore b/.gitignore
+index e0ab95a5..5303f302 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -41,4 +41,6 @@ build/
+ app/.externalNativeBuild/
+ 
+ # NDK stuff
+-.cxx/
+\ No newline at end of file
++.cxx/
++# Solinear network AAR (built separately)
++app/libs/
+diff --git a/app/build.gradle b/app/build.gradle
+index c9cc3e47..4d0bafc6 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -1,19 +1,22 @@
+ apply plugin: 'com.android.application'
+ 
+ android {
+-    ndkVersion "29.0.14206865"
++    ndkVersion "28.2.13676358" // Solinear: the NDK installed here (upstream: 29.0.14206865)
+ 
+     compileSdk 37
+ 
+     namespace 'com.limelight'
+ 
+     defaultConfig {
+-        minSdk 21
++        minSdk 24 // Solinear: the Go network library needs 24
+         targetSdk 36
+ 
+         versionName "12.2"
+         versionCode = 315
+ 
++        // The Go network library only ships these ABIs
++        ndk { abiFilters 'arm64-v8a', 'x86_64' }
++
+         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+         ndk.debugSymbolLevel = 'FULL'
+     }
+@@ -49,7 +52,7 @@ android {
+                 }
+             }
+ 
+-            applicationId "com.limelight"
++            applicationId "com.solinear.client"
+             dimension "root"
+             buildConfigField "boolean", "ROOT_BUILD", "false"
+         }
+@@ -148,6 +151,7 @@ dependencies {
+     implementation 'com.squareup.okhttp3:okhttp:5.5.0'
+     implementation 'org.jmdns:jmdns:3.6.3'
+     implementation 'com.github.cgutman:ShieldControllerExtensions:1.0.1'
++    implementation files('libs/solinearnet.aar')
+ 
+     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
+ }
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index d916899e..7aa47d46 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -87,24 +87,30 @@
+              in each activity even though it is implied by targeting API 24+ -->
+ 
+         <activity
+-            android:name=".PcView"
++            android:name="com.solinear.DevicesActivity"
+             android:exported="true"
+             android:resizeableActivity="true"
+             android:enableOnBackInvokedCallback="true"
++            android:label="Solinear"
+             android:configChanges="mcc|mnc|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|layoutDirection">
+-
+-            <meta-data android:name="WindowManagerPreference:FreeformWindowSize" android:value="system-default" />
+-            <meta-data android:name="WindowManagerPreference:FreeformWindowOrientation" android:value="landscape" />
+-
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+ 
+                 <category android:name="android.intent.category.LAUNCHER" />
+                 <category android:name="android.intent.category.MULTIWINDOW_LAUNCHER" />
+-                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+-                <category android:name="tv.ouya.intent.category.APP" />
+             </intent-filter>
+         </activity>
++
++        <activity
++            android:name=".PcView"
++            android:exported="true"
++            android:resizeableActivity="true"
++            android:enableOnBackInvokedCallback="true"
++            android:configChanges="mcc|mnc|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|layoutDirection">
++
++            <meta-data android:name="WindowManagerPreference:FreeformWindowSize" android:value="system-default" />
++            <meta-data android:name="WindowManagerPreference:FreeformWindowOrientation" android:value="landscape" />
++        </activity>
+         <!-- Small hack to support launcher shortcuts without relaunching over and over again when the back button is pressed -->
+         <activity
+             android:name=".ShortcutTrampoline"
+diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
+new file mode 100644
+index 00000000..386c3cb8
+--- /dev/null
++++ b/app/src/main/java/com/solinear/DevicesActivity.java
+@@ -0,0 +1,322 @@
++package com.solinear;
++
++import android.app.Activity;
++import android.app.ProgressDialog;
++import android.content.Intent;
++import android.content.SharedPreferences;
++import android.net.Uri;
++import android.os.Build;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.Looper;
++import android.util.Base64;
++import android.view.View;
++import android.widget.ArrayAdapter;
++import android.widget.Button;
++import android.widget.LinearLayout;
++import android.widget.ListView;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import com.limelight.Game;
++import com.limelight.PcView;
++import com.limelight.binding.PlatformBinding;
++import com.limelight.nvstream.http.ComputerDetails;
++import com.limelight.nvstream.http.NvApp;
++import com.limelight.nvstream.http.NvHTTP;
++import com.limelight.nvstream.http.PairingManager;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.io.ByteArrayInputStream;
++import java.io.IOException;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.security.cert.CertificateFactory;
++import java.security.cert.X509Certificate;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++import java.util.concurrent.Future;
++import java.util.concurrent.TimeUnit;
++
++public class DevicesActivity extends Activity {
++    private static final int PORT = 57989;
++    private static final String UNIQUE_ID = "0123456789ABCDEF"; // NvHTTP ignores it
++
++    private static class Device {
++        String ip, name, os;
++        @Override public String toString() { return name + "  (" + os + ")"; }
++    }
++
++    private final Handler ui = new Handler(Looper.getMainLooper());
++    private final SolinearNet net = SolinearNet.get();
++    private ArrayAdapter<Device> adapter;
++    private TextView header, empty;
++    private Button signIn, signOut;
++    private ProgressDialog busy;
++    private volatile boolean visible, polling, working;
++
++    @Override
++    protected void onCreate(Bundle b) {
++        super.onCreate(b);
++        LinearLayout root = new LinearLayout(this);
++        root.setOrientation(LinearLayout.VERTICAL);
++        int p = (int) (16 * getResources().getDisplayMetrics().density);
++        root.setPadding(p, p, p, p);
++        header = new TextView(this);
++        header.setText("Starting...");
++        signIn = new Button(this);
++        signIn.setText("Sign in");
++        signIn.setVisibility(View.GONE);
++        signIn.setOnClickListener(v -> bg(() -> {
++            String url = net.call("POST", "/login", new JSONObject(), 15000).json.optString("auth_url", "");
++            if (url.isEmpty()) toast("Could not start sign-in.");
++            else ui.post(() -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))));
++        }));
++        empty = new TextView(this);
++        empty.setText("No PCs online. Turn on hosting in Solinear on your PC.");
++        empty.setVisibility(View.GONE);
++        ListView list = new ListView(this);
++        adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1);
++        list.setAdapter(adapter);
++        list.setOnItemClickListener((a, v, i, id) -> connect(adapter.getItem(i)));
++        root.addView(header);
++        root.addView(signIn);
++        root.addView(empty);
++        root.addView(list, new LinearLayout.LayoutParams(-1, 0, 1f));
++        // AppTheme has no action bar, so no overflow menu: use plain buttons.
++        signOut = new Button(this);
++        signOut.setText("Sign out");
++        signOut.setVisibility(View.GONE);
++        signOut.setOnClickListener(v -> bg(() -> net.call("POST", "/logout", new JSONObject(), 15000)));
++        Button adv = new Button(this);
++        adv.setText("Moonlight PCs (advanced)");
++        adv.setOnClickListener(v -> startActivity(new Intent(this, PcView.class)));
++        root.addView(signOut);
++        root.addView(adv);
++        // edge-to-edge (targetSdk 35+): keep the content out from under the status and navigation bars
++        android.widget.FrameLayout frame = new android.widget.FrameLayout(this);
++        frame.setFitsSystemWindows(true);
++        frame.addView(root);
++        setContentView(frame);
++
++        bg(() -> {
++            try {
++                net.start(this);
++            } catch (Exception e) {
++                ui.post(() -> header.setText("Network failed to start: " + e.getMessage()));
++            }
++        });
++    }
++
++    @Override
++    protected void onResume() {
++        super.onResume();
++        visible = true;
++        if (!polling) {
++            polling = true;
++            bg(this::poll);
++        }
++    }
++
++    @Override
++    protected void onPause() {
++        super.onPause();
++        visible = false;
++    }
++
++    private void bg(Runnable r) { new Thread(r).start(); }
++
++    private void toast(String s) { ui.post(() -> Toast.makeText(this, s, Toast.LENGTH_LONG).show()); }
++
++    // ---- device list ----
++
++    private void poll() {
++        while (visible) {
++            if (!working) refresh();
++            try { Thread.sleep(3000); } catch (InterruptedException e) { break; }
++        }
++        polling = false;
++    }
++
++    private void refresh() {
++        SolinearNet.Result r = net.call("GET", "/status", null, 5000);
++        String state = r.json.optString("state", "");
++        if (state.isEmpty()) return; // node not up yet
++        JSONObject self = r.json.optJSONObject("self");
++        String login = self != null ? self.optString("login", "") : "";
++        List<Device> found = new ArrayList<>();
++        if (state.equals("Running")) {
++            JSONArray peers = r.json.optJSONArray("peers");
++            ExecutorService pool = Executors.newFixedThreadPool(4);
++            List<Future<Device>> fs = new ArrayList<>();
++            for (int i = 0; peers != null && i < peers.length(); i++) {
++                JSONObject pr = peers.optJSONObject(i);
++                if (pr == null || !pr.optBoolean("online")) continue;
++                fs.add(pool.submit(() -> {
++                    String ip = pr.getString("ip");
++                    SolinearNet.Result ir = net.call("GET", "/peer/" + ip + "/agent/info", null, 3000);
++                    if (!ir.ok()) return null; // not a Solinear host
++                    Device d = new Device();
++                    d.ip = ip;
++                    d.name = ir.json.optString("name", pr.optString("name", ip));
++                    d.os = ir.json.optString("os", pr.optString("os", ""));
++                    return d;
++                }));
++            }
++            for (Future<Device> f : fs) {
++                try {
++                    Device d = f.get();
++                    if (d != null) found.add(d);
++                } catch (Exception ignored) { }
++            }
++            pool.shutdown();
++        }
++        ui.post(() -> {
++            signIn.setVisibility(state.equals("NeedsLogin") ? View.VISIBLE : View.GONE);
++            signOut.setVisibility(state.equals("Running") ? View.VISIBLE : View.GONE);
++            header.setText(state.equals("Running") ? "Signed in as " + login
++                    : state.equals("NeedsLogin") ? "Sign in to see your PCs" : "Starting...");
++            adapter.clear();
++            adapter.addAll(found);
++            empty.setVisibility(state.equals("Running") && found.isEmpty() ? View.VISIBLE : View.GONE);
++        });
++    }
++
++    // ---- connect, pair, stream ----
++
++    private void connect(Device d) {
++        if (working) return;
++        working = true;
++        busy = ProgressDialog.show(this, null, "Connecting to " + d.name + "...", true, false);
++        bg(() -> {
++            String err;
++            try {
++                err = run(d);
++            } catch (Exception e) {
++                err = "Failed: " + e;
++            }
++            ui.post(() -> {
++                busy.dismiss();
++                working = false;
++            });
++            if (err != null) toast(err);
++        });
++    }
++
++    private void status(String s) { ui.post(() -> busy.setMessage(s)); }
++
++    /** Returns an error message, or null once Game has been started. */
++    private String run(Device d) throws Exception {
++        SharedPreferences prefs = getSharedPreferences("solinear", MODE_PRIVATE);
++        String certKey = "cert_" + d.ip; // shortcut: keyed by tailnet ip; a re-imaged host just re-pairs
++
++        if (!net.call("POST", "/connect", new JSONObject().put("ip", d.ip), 15000).ok())
++            return "Could not connect to " + d.name + ".";
++        if (!waitForServer(20)) return d.name + " is not answering. Is hosting on?";
++
++        X509Certificate cert = loadCert(prefs.getString(certKey, null));
++        NvHTTP http = newHttp(cert);
++        String info = http.getServerInfo(true);
++        if (http.getPairState(info) != PairingManager.PairState.PAIRED) {
++            status("Pairing...");
++            String perr = pair(http, info, d);
++            if (perr != null) return perr;
++            cert = http.getPairingManager().getPairedCert();
++            prefs.edit().putString(certKey, Base64.encodeToString(cert.getEncoded(), Base64.NO_WRAP)).apply();
++            // The HTTPS serverinfo is what reports PairStatus=1, so rebuild with the cert.
++            http = newHttp(cert);
++            info = http.getServerInfo(true);
++        }
++
++        status("Granting permissions...");
++        SolinearNet.Result k = net.call("POST", "/peer/" + d.ip + "/agent/keys", new JSONObject().put("client_os", ""), 30000);
++        if (k.ok() && k.json.optBoolean("restarted")) {
++            Thread.sleep(1000);
++            if (!waitForServer(20)) return "The host's streaming server did not come back.";
++            info = http.getServerInfo(true);
++        }
++
++        ComputerDetails det = http.getComputerDetails(info);
++        NvApp app = null;
++        for (NvApp a : http.getAppList()) {
++            if (app == null || a.getAppName().equals("Desktop")) app = a;
++        }
++        if (app == null) return "That PC has no apps to stream.";
++
++        Intent i = new Intent(this, Game.class);
++        i.putExtra(Game.EXTRA_HOST, "::1");
++        i.putExtra(Game.EXTRA_PORT, PORT);
++        i.putExtra(Game.EXTRA_HTTPS_PORT, http.getHttpsPort(info));
++        i.putExtra(Game.EXTRA_APP_NAME, app.getAppName());
++        i.putExtra(Game.EXTRA_APP_ID, app.getAppId());
++        i.putExtra(Game.EXTRA_APP_HDR, app.isHdrSupported());
++        i.putExtra(Game.EXTRA_UNIQUEID, UNIQUE_ID);
++        i.putExtra(Game.EXTRA_PC_UUID, det.uuid != null ? det.uuid : d.ip);
++        i.putExtra(Game.EXTRA_PC_NAME, d.name);
++        i.putExtra(Game.EXTRA_SERVER_CERT, cert.getEncoded());
++        startActivity(i);
++        return null;
++    }
++
++    /** Runs Moonlight's pairing while feeding the PIN to the host's agent. Returns an error or null. */
++    private String pair(NvHTTP http, String info, Device d) {
++        String pin = PairingManager.generatePinString();
++        ExecutorService ex = Executors.newSingleThreadExecutor();
++        Future<PairingManager.PairState> f = ex.submit(() -> http.getPairingManager().pair(info, pin));
++        String err = null;
++        try {
++            JSONObject body = new JSONObject().put("pin", pin).put("name", Build.MODEL);
++            long end = System.currentTimeMillis() + 30000;
++            boolean entered = false;
++            while (!entered && !f.isDone() && System.currentTimeMillis() < end) {
++                SolinearNet.Result r = net.call("POST", "/peer/" + d.ip + "/agent/pair", body, 30000);
++                if (r.code == 403) {
++                    err = "That PC belongs to a different account.";
++                    break;
++                }
++                entered = r.ok() && r.json.optBoolean("status");
++                if (!entered) Thread.sleep(500);
++            }
++            if (err == null) {
++                PairingManager.PairState st = f.get(30, TimeUnit.SECONDS);
++                if (st != PairingManager.PairState.PAIRED) err = "Pairing failed (" + st + ").";
++            }
++        } catch (Exception e) {
++            err = "Pairing failed: " + e.getMessage();
++        } finally {
++            f.cancel(true);
++            ex.shutdownNow();
++        }
++        // Clear the pending request so the host isn't blocked for 5 minutes.
++        if (err != null) net.call("POST", "/peer/" + d.ip + "/agent/cancel", new JSONObject(), 30000);
++        return err;
++    }
++
++    private NvHTTP newHttp(X509Certificate cert) throws IOException {
++        return new NvHTTP(new ComputerDetails.AddressTuple("::1", PORT), 0, UNIQUE_ID, cert,
++                PlatformBinding.getCryptoProvider(this));
++    }
++
++    private static X509Certificate loadCert(String b64) throws Exception {
++        if (b64 == null) return null;
++        return (X509Certificate) CertificateFactory.getInstance("X.509")
++                .generateCertificate(new ByteArrayInputStream(Base64.decode(b64, Base64.NO_WRAP)));
++    }
++
++    private static boolean waitForServer(int seconds) throws InterruptedException {
++        for (long end = System.currentTimeMillis() + seconds * 1000L; System.currentTimeMillis() < end; Thread.sleep(500)) {
++            try {
++                HttpURLConnection c = (HttpURLConnection) new URL("http://[::1]:" + PORT + "/serverinfo").openConnection();
++                c.setConnectTimeout(1500);
++                c.setReadTimeout(1500);
++                c.getResponseCode(); // any HTTP answer = up
++                return true;
++            } catch (IOException ignored) { }
++        }
++        return false;
++    }
++}
+diff --git a/app/src/main/java/com/solinear/SolinearNet.java b/app/src/main/java/com/solinear/SolinearNet.java
+new file mode 100644
+index 00000000..981e4340
+--- /dev/null
++++ b/app/src/main/java/com/solinear/SolinearNet.java
+@@ -0,0 +1,62 @@
++package com.solinear;
++
++import android.content.Context;
++import android.os.Build;
++
++import com.solinear.mobile.Mobile;
++
++import org.json.JSONObject;
++
++import java.io.File;
++import java.util.concurrent.TimeUnit;
++
++import okhttp3.MediaType;
++import okhttp3.OkHttpClient;
++import okhttp3.Request;
++import okhttp3.RequestBody;
++import okhttp3.Response;
++
++/** Client for the embedded Tailscale node's local control API. All calls block: use a worker thread. */
++public class SolinearNet {
++    public static class Result {
++        public final int code; // 0 = no HTTP answer
++        public final JSONObject json; // never null
++        Result(int code, JSONObject json) { this.code = code; this.json = json; }
++        public boolean ok() { return code >= 200 && code < 300; }
++    }
++
++    private static final SolinearNet INSTANCE = new SolinearNet();
++    private static final MediaType JSON = MediaType.get("application/json");
++
++    private String base;
++    private String token;
++
++    public static SolinearNet get() { return INSTANCE; }
++
++    public synchronized void start(Context ctx) throws Exception {
++        if (base != null) return;
++        String host = "android-" + Build.MODEL.toLowerCase().replaceAll("[^a-z0-9]+", "-").replaceAll("^-|-$", "");
++        String[] pt = Mobile.start(new File(ctx.getFilesDir(), "net").getPath(), host).split(" ");
++        token = pt[1];
++        base = "http://127.0.0.1:" + pt[0];
++    }
++
++    public Result call(String method, String path, JSONObject body, int timeoutMs) {
++        if (base == null) return new Result(0, new JSONObject()); // node not started yet
++        OkHttpClient c = new OkHttpClient.Builder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build();
++        Request.Builder rb = new Request.Builder().url(base + path).header("Authorization", "Bearer " + token);
++        if (method.equals("GET")) {
++            rb.get();
++        } else {
++            rb.method(method, RequestBody.create((body != null ? body : new JSONObject()).toString(), JSON));
++        }
++        try (Response r = c.newCall(rb.build()).execute()) {
++            String s = r.body() != null ? r.body().string() : "";
++            JSONObject j;
++            try { j = new JSONObject(s); } catch (Exception e) { j = new JSONObject(); }
++            return new Result(r.code(), j);
++        } catch (Exception e) {
++            return new Result(0, new JSONObject());
++        }
++    }
++}
+diff --git a/app/src/nonRoot/AndroidManifest.xml b/app/src/nonRoot/AndroidManifest.xml
+index 815895ec..d31ad2f6 100644
+--- a/app/src/nonRoot/AndroidManifest.xml
++++ b/app/src/nonRoot/AndroidManifest.xml
+@@ -3,5 +3,5 @@
+ 
+     <!-- Non-root application name -->
+     <!-- FIXME: We should set extractNativeLibs=false but this breaks installation on the Fire TV 3 -->
+-    <application android:label="@string/app_label" />
++    <application android:label="Solinear" />
+ </manifest>
+-- 
+2.51.1.windows.1
+
