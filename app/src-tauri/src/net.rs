@@ -117,7 +117,7 @@ impl Helper {
         let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
         let token = uuid::Uuid::new_v4().simple().to_string();
         let log = std::fs::File::create(dir.join("net.log")).map_err(|e| e.to_string())?; // tsnet is chatty; never an undrained pipe
-        let host = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "solinear".into());
+        let host = crate::moonlight::hostname();
         let mut c = Command::new(exe);
         c.args(["--state", &dir.join("net").to_string_lossy(), "--token", &token, "--hostname", &host,
                 "--control", &format!("127.0.0.1:{port}"), "--port", "0"]); // 0: never clash with another tailscaled

@@ -189,8 +189,18 @@ pub fn pair(net: &dyn Net, ip: &str, addr: &str) -> Result<bool, String> {
     Ok(is_paired(addr))
 }
 
+/// This computer's name. Windows has COMPUTERNAME; a Mac app gets no name in its environment, so ask macOS
+/// (LocalHostName, e.g. "Rens-MacBook-Pro"), else the `hostname` command.
 pub fn hostname() -> String {
-    std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "device".into())
+    let run = |cmd: &str, args: &[&str]| {
+        Command::new(cmd).args(args).output().ok().filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().trim_end_matches(".local").to_string())
+            .filter(|s| !s.is_empty())
+    };
+    std::env::var("COMPUTERNAME").ok()
+        .or_else(|| if MAC { run("scutil", &["--get", "LocalHostName"]) } else { None })
+        .or_else(|| run("hostname", &[]))
+        .unwrap_or_else(|| "device".into())
 }
 
 /// The tailnet name this computer gets from its name (Tailscale's DNS label rules), e.g. "Ren-PC" -> "ren-pc".
