@@ -16,6 +16,33 @@ What the patch adds (`com.solinear.DevicesActivity` is the launcher; the stock P
    `app/src-tauri/src/moonlight.rs` `pair()` does; `/cancel` on failure), `POST /keys {"client_os": ""}` for full
    permissions, then starts Moonlight's `Game` on the "Desktop" app. The paired server cert is kept per host IP.
 
+On the stream (`com.solinear.stream`, only for streams started from the device list; stock Moonlight launches are
+unchanged):
+
+- **Ring mouse** (`VirtualMouseView`), floating and draggable: centre pad = trackpad (tap = click), left/right arcs =
+  buttons (hold left + move on the pad = drag), top dot = middle click / drag up-down to scroll, bottom ≡ = menu,
+  padlock pins it. Position and lock are remembered.
+- **Keyboard bar** (`KeyBarView`) above the phone keyboard: Custom (saved combos like `ctrl+shift+s`), Shortcut
+  (Ctrl+C/V/X/Z/Y/A/S, Alt+Tab, Alt+F4, Win+D/E, Ctrl+Shift+Esc, Ctrl+Alt+Del), sticky Ctrl/Shift/Alt/Win (red while
+  armed, released after the next key), `...` = F1–F12, Esc, Tab, PrtScr, Ins/Home/End/PgUp/PgDn/Del, arrows, symbols
+  (one scrolling row in landscape). Phone-keyboard typing goes through as text.
+- **Menu** (`StreamControls`): Quit, Screen (the agent's `/info` screens → `/screen`), Lock / Shut down / Restart
+  (`/action`, the last two confirmed), Keyboard; Cursor vs Touch mode, ring mouse on/off, Quality
+  (Smoother/Auto/Sharper = 0.6×/1×/1.6× Moonlight's default bitrate), resolution and fps (these reconnect).
+
+Look: Solinear's desktop design (`com.solinear.ui.Sol`: near-black, 1px borders, white primary buttons, red accent,
+JetBrains Mono from `res/font`, OFL notice in `assets/`). Icon: Solinear's mark as an adaptive vector icon
+(`drawable/ic_solinear_foreground.xml`, from `app/ui/icons/logo.svg`) plus legacy PNGs from `src-tauri/icons/icon.png`.
+
+Updater (`com.solinear.Updater`, like the Mac's `updater.rs`): reads the `android-build` release of
+v7ren/potato-remote-desktop-wrapper ("Solinear for Android · build N", asset `Solinear.apk`, github.com URLs only);
+when N is above this build's `BuildConfig.SOLINEAR_BUILD` the device list shows UPDATE, which downloads the APK and
+installs it with `PackageInstaller` (Android asks once to allow installs from Solinear). Build 0 (debug/local)
+never updates. Updates only install over an APK signed with the same key.
+
+Debug builds only: `adb shell am start -n com.solinear.client.debug/com.solinear.DevicesActivity --es demo_stream 100.64.0.1`
+opens the stream screen without connecting, to look at the controls.
+
 Build changes: applicationId `com.solinear.client` (installs next to real Moonlight), label "Solinear", minSdk 24
 (gomobile's minimum), ABIs `arm64-v8a` + `x86_64` only (what the Go library is built for), ndkVersion 28.2 (the
 NDK installed here; upstream pins 29.0).
@@ -55,7 +82,12 @@ $env:JAVA_HOME='C:\Program Files\Java\jdk-17'; $env:PATH="$env:USERPROFILE\go-sd
 
 3. Install on a phone with USB debugging on: `adb install -r <apk>` (or copy the APK over and open it).
 
-To change the patch: commit on the `solinear` branch, then `git format-patch v12.2..solinear -o <this folder>`
+Release build (package `com.solinear.client`, versionCode 400000+N, signed only when the keystore properties are
+given): `.\gradlew.bat --no-daemon assembleNonRootRelease -PsolinearBuild=<N> -PsolinearKeystore=<path>
+-PsolinearKeystorePassword=<pw> -PsolinearKeyAlias=<alias> -PsolinearKeyPassword=<pw>`. No release key or publish
+step exists yet: where the key lives and who publishes is the owner's decision.
+
+To change the patch: commit on the `solinear` branch, then `git format-patch --binary v12.2..solinear -o <this folder>`
 (author email set to the `example.invalid` placeholder, as in `moonlight-patches/`).
 
 ## Android notes
