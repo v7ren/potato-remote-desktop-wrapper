@@ -161,7 +161,24 @@ pub fn pair(net: &dyn Net, ip: &str, addr: &str) -> Result<bool, String> {
     if patched() {
         c.env("SOLINEAR_CONTROL", "1"); // no PIN window: Solinear enters the PIN on the host itself
     }
-    let mut child = c.stdout(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    if MAC {
+        if let Ok(f) = std::fs::File::create(store::data_dir().join("moonlight-pair.log")) {
+            c.stderr(f); // the Mac's Moonlight logs only to stderr
+        }
+    }
+    let mut child = c.stdout(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    // the patched Moonlight says why it failed ("error <text>"): keep it for the message
+    let said: Arc<Mutex<Option<String>>> = Arc::default();
+    if let Some(out) = child.stdout.take() {
+        let said = said.clone();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                if let Some(e) = line.strip_prefix("error ") {
+                    *said.lock().unwrap() = Some(e.trim().to_string());
+                }
+            }
+        });
+    }
     let end = Instant::now() + Duration::from_secs(30); // room for a first-time macOS "Allow incoming connections?" prompt
     let mut ok = false;
     let mut res = Ok(());
@@ -186,7 +203,16 @@ pub fn pair(net: &dyn Net, ip: &str, addr: &str) -> Result<bool, String> {
     }
     let _ = child.kill();
     res?;
-    Ok(is_paired(addr))
+    if is_paired(addr) {
+        return Ok(true);
+    }
+    std::thread::sleep(Duration::from_millis(100)); // let the reader catch Moonlight's last line
+    let said = said.lock().unwrap().take();
+    match said {
+        Some(e) => Err(format!("Couldn't pair with that PC: {e}")),
+        None if !ok => Err("Couldn't pair: the PC never accepted the PIN. Is Solinear open on it?".into()),
+        None => Ok(false),
+    }
 }
 
 /// This computer's name. Windows has COMPUTERNAME; a Mac app gets no name in its environment, so ask macOS
