@@ -298,7 +298,15 @@ impl App {
         let up = apollo::setup(&mut cfg).and_then(|_| self.server.start()).map_err(err)
             .and_then(|_| self.net.host(true, &login, &bind, &secret));
         match up {
-            Ok(()) => *self.cfg.lock().unwrap() = cfg,
+            Ok(()) => {
+                let c = cfg.clone();
+                std::thread::spawn(move || {
+                    // tidy pairings left from before (duplicates of re-paired devices) once the server is up
+                    moonlight::wait_for_server("127.0.0.1", Duration::from_secs(30));
+                    apollo::grant_all_perms(&c);
+                });
+                *self.cfg.lock().unwrap() = cfg;
+            }
             Err(e) => {
                 *slot = None;
                 self.server.stop();

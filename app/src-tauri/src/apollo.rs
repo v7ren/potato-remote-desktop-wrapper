@@ -334,7 +334,26 @@ pub fn apply_keys_live(cfg: &Cfg) -> bool {
     go().unwrap_or(false)
 }
 
-/// Give every paired device full permissions (Apollo only). Best effort: the server may be mid-restart.
+/// Older pairings of a device that paired again (same name, any case, Apollo's " (2)" suffix dropped): their
+/// certificates are no longer used, so they only pile up. The list is oldest first; the newest one stays.
+/// shortcut: two different devices with the same name keep un-pairing each other (each re-pairs by itself on
+/// its next connect); upgrade by pairing with a per-device id instead of the computer name.
+pub fn stale_duplicates(clients: &[Value]) -> Vec<String> {
+    let base = |c: &Value| {
+        let n = c["name"].as_str().unwrap_or("").trim().to_lowercase();
+        match n.rsplit_once(" (") {
+            Some((b, rest)) if rest.strip_suffix(')').is_some_and(|d| d.parse::<u32>().is_ok()) => b.to_string(),
+            _ => n,
+        }
+    };
+    clients.iter().enumerate()
+        .filter(|(i, c)| clients[i + 1..].iter().any(|later| base(later) == base(c)))
+        .filter_map(|(_, c)| c["uuid"].as_str().map(String::from))
+        .collect()
+}
+
+/// Give every paired device full permissions and drop stale duplicate pairings (Apollo only). Best effort:
+/// the server may be mid-restart.
 pub fn grant_all_perms(cfg: &Cfg) {
     if MAC {
         return; // Sunshine has no per-client permissions
@@ -343,7 +362,12 @@ pub fn grant_all_perms(cfg: &Cfg) {
         let cookie = login(cfg)?;
         let mut r = web().get(url("/api/clients/list")).header("Cookie", &cookie).call()?;
         let list = r.body_mut().read_json::<Value>()?;
-        for body in list["named_certs"].as_array().into_iter().flatten().filter_map(full_perm_body) {
+        let clients = list["named_certs"].as_array().cloned().unwrap_or_default();
+        let stale = stale_duplicates(&clients);
+        for uuid in &stale {
+            web().post(url("/api/clients/unpair")).header("Cookie", &cookie).send_json(json!({"uuid": uuid}))?;
+        }
+        for body in clients.iter().filter(|c| !stale.iter().any(|u| c["uuid"] == u.as_str())).filter_map(full_perm_body) {
             web().post(url("/api/clients/update")).header("Cookie", &cookie).send_json(body)?;
         }
         Ok(())
@@ -452,6 +476,14 @@ mod tests {
         let c = std::fs::read_to_string(h.join("sunshine.conf")).unwrap();
         assert!(c.contains(r"output_name = \\.\DISPLAY2") && c.contains("keybindings"));
         assert!(!conf_text(&h, &Cfg::new(), false).contains("output_name"));
+    }
+
+    #[test]
+    fn stale_duplicates_keep_the_newest_of_each_name() {
+        let c = |n: &str, u: &str| json!({"name": n, "uuid": u});
+        let list = [c("Ren", "a"), c("Mac", "m"), c("Ren (2)", "b"), c("REN", "c"), c("Ren (x)", "x")];
+        assert_eq!(stale_duplicates(&list), ["a", "b"]);
+        assert!(stale_duplicates(&[c("Ren", "a"), c("Mac", "m")]).is_empty());
     }
 
     #[test]
