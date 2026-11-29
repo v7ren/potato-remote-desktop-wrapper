@@ -437,12 +437,14 @@ impl App {
         }
         let me = st.ok();
         let missing: Vec<&str> = if moonlight::exe().exists() { vec![] } else { vec!["Moonlight"] };
+        let (screen_ok, input_ok) = crate::perms::status();
         Ok(json!({
             "signed_in": me.as_ref().is_some_and(|m| m.signed_in),
             "account": me.as_ref().and_then(|m| m.login.clone()),
             "device_name": me.as_ref().and_then(|m| m.name.clone()),
             "is_host": is_host, "can_host": can_host, "mac": MAC, "missing": missing, "error": error,
             "start_at_login": self.sync_tray(is_host),
+            "perms": {"screen": screen_ok, "input": input_ok},
         }))
     }
 
@@ -454,6 +456,12 @@ impl App {
             let _ = t.login.set_checked(login);
         }
         login
+    }
+
+    /// A Mac permission ("screen" or "input"): macOS's prompt and its settings page.
+    pub fn allow(self: &Arc<Self>, kind: String) -> R {
+        crate::perms::request(&kind);
+        Ok(json!({"ok": true}))
     }
 
     pub fn set_autostart(self: &Arc<Self>, enabled: bool) -> R {
@@ -960,6 +968,7 @@ commands! {
     update_install();
     set_ai(control: bool, shell: bool);
     choose_inbox();
+    allow(kind: String);
     send_files(ip: String, name: String, paths: Vec<String>);
     pick_and_send(ip: String, name: String, folder: bool);
 }

@@ -104,9 +104,11 @@
       </div>
       <div class="card pad" id="macPerms" hidden>
         <div class="row tight"><span class="mono label"><svg class="sm"><use href="#i-cmd"/></svg>macOS PERMISSIONS</span><span class="mono tag">MAC ONLY</span></div>
-        <div class="perm"><div><div>Screen Recording</div><div class="mono tiny">Needed to send your screen</div></div></div>
-        <div class="perm"><div><div>Accessibility</div><div class="mono tiny">Needed for remote mouse and keyboard</div></div></div>
-        <p class="mono tiny">If macOS asks, allow both in System Settings → Privacy &amp; Security, then reopen Solinear.</p>
+        <div class="perm"><div class="grow"><div>Screen Recording</div><div class="mono tiny">Needed to send your screen</div></div>
+          <span class="mono tiny" id="permScreen"></span><button class="btn-line" id="allowScreen" hidden>Allow…</button></div>
+        <div class="perm"><div class="grow"><div>Accessibility</div><div class="mono tiny">Needed for remote clicks and keys (without it the pointer moves but nothing clicks or types)</div></div>
+          <span class="mono tiny" id="permInput"></span><button class="btn-line" id="allowInput" hidden>Allow…</button></div>
+        <p class="mono tiny">Turn Solinear on in the page that opens, then reopen Solinear. Updates may ask again.</p>
       </div>
     </section>
 

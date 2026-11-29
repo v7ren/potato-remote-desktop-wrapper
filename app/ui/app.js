@@ -89,6 +89,14 @@ function renderThisPc() {
   else if (!on && !S.mac) note.textContent = "Turning this on asks Windows for admin: games that run as admin only take input from an admin app.";
   else note.hidden = true;
   $("macPerms").hidden = !(S.mac && on);
+  const perms = S.perms || {};
+  for (const [k, txt, btn] of [["screen", "permScreen", "allowScreen"], ["input", "permInput", "allowInput"]]) {
+    $(txt).textContent = perms[k] === false ? "OFF" : "ON";
+    $(btn).hidden = perms[k] !== false;
+  }
+  // hosting with a permission missing: say so once per run (the stream would be black, or clicks/keys ignored)
+  const missing = S.mac && on && (perms.screen === false ? "Screen Recording" : perms.input === false ? "Accessibility" : null);
+  if (missing && !window.__permWarned) { window.__permWarned = true; toast(`macOS has ${missing} off for Solinear: open This Mac and click Allow…`); }
   $("loginSwitch").setAttribute("aria-checked", String(!!S.start_at_login));
 }
 
@@ -256,6 +264,8 @@ function paintSettings() {
   $("ai_shell").disabled = !settings.ai_control;
   $("inbox").value = settings.inbox || "";
 }
+$("allowScreen").onclick = () => invoke("allow", { kind: "screen" });
+$("allowInput").onclick = () => invoke("allow", { kind: "input" });
 $("inboxBtn").onclick = async () => {
   try { settings = await invoke("choose_inbox"); paintSettings(); } catch (e) { toast("Couldn't change the folder: " + e); }
 };
