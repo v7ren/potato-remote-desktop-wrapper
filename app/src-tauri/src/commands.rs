@@ -2,6 +2,7 @@
 //! through `net::Net`.
 use crate::admin;
 use crate::autostart;
+use crate::control;
 use crate::agent::{self, Agent, Hooks};
 use crate::apollo;
 use crate::moonlight::{self, Opts};
@@ -78,6 +79,8 @@ fn parse_size(s: &str) -> Option<(u32, u32)> {
 struct HostHooks {
     app: Arc<App>,
     name: String,
+    /// when the "an AI agent is using this computer" notice last showed
+    ai_noticed: Mutex<Option<std::time::Instant>>,
 }
 
 impl HostHooks {
@@ -96,7 +99,8 @@ impl HostHooks {
 
 impl Hooks for HostHooks {
     fn info(&self) -> Value {
-        json!({"name": self.name, "solinear": 1, "os": if MAC { "mac" } else { "windows" }, "screens": screens::list()})
+        json!({"name": self.name, "solinear": 1, "os": if MAC { "mac" } else { "windows" }, "screens": screens::list(),
+               "ai_control": self.ai_allowed().0})
     }
     fn submit(&self, pin: &str, name: &str, ip: &str) -> bool {
         apollo::submit_pin(&self.app.cfg.lock().unwrap().clone(), pin, name, ip)
@@ -131,6 +135,38 @@ impl Hooks for HostHooks {
     }
     fn screen(&self, id: &str) -> bool {
         self.reconfigure(|c| apollo::set_screen(&apollo::home(), c, id, MAC))
+    }
+    fn ai_allowed(&self) -> (bool, bool) {
+        let c = self.app.cfg.lock().unwrap();
+        let b = |k| c.get(k).and_then(Value::as_bool).unwrap_or(false);
+        (b("ai_control"), b("ai_control") && b("ai_shell"))
+    }
+    fn ai(&self, op: &str, body: &Value) -> (u16, Value) {
+        {
+            let mut seen = self.ai_noticed.lock().unwrap();
+            if seen.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+                *seen = Some(std::time::Instant::now());
+                self.app.toast("An AI agent on your other device is using this computer (Settings → AI control).");
+            }
+        }
+        let out = self.app.cfg.lock().unwrap().get("output_name").and_then(Value::as_str).map(String::from);
+        let screen = control::target(out.as_deref());
+        let res = match op {
+            "screenshot" => control::screenshot(&screen),
+            "act" => control::compile(body["actions"].as_array().map_or(&[][..], |v| v), &screen)
+                .and_then(|ev| control::act(&ev)).map(|_| json!({"ok": true})),
+            _ => {
+                let secs = body["timeout_sec"].as_u64().unwrap_or(20).clamp(1, 25); // under the helper's 30 s
+                match body["command"].as_str() {
+                    Some(cmd) if !cmd.trim().is_empty() => Ok(control::run(cmd, Duration::from_secs(secs))),
+                    _ => Err("command missing".into()),
+                }
+            }
+        };
+        match res {
+            Ok(v) => (200, v),
+            Err(e) => (400, json!({"error": e})),
+        }
     }
 }
 
@@ -189,7 +225,7 @@ impl App {
                     let (app, tok) = (app.clone(), tok.clone());
                     std::thread::spawn(move || {
                         let mut body = String::new();
-                        let _ = std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 4096), &mut body);
+                        let _ = std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), agent::MAX_BODY as u64), &mut body);
                         let authed = req.headers().iter().any(|h| h.field.equiv("X-Token") && h.value.as_str() == tok);
                         let (code, v) = if !authed {
                             (403, json!({"error": "bad token"}))
@@ -274,7 +310,38 @@ impl App {
             "toolbar_end" => self.toolbar_end(),
             "toolbar_drag_end" => self.toolbar_drag_end(a["x"].as_f64().ok_or("missing x")?, a["y"].as_f64().ok_or("missing y")?),
             "toolbar_pos" => Ok(self.cfg.lock().unwrap().get("toolbar_pos").cloned().unwrap_or(Value::Null)),
+            "ai_hosts" => self.ai_hosts(),
+            "ai_call" => self.ai_call(&s("ip")?, &s("op")?, &a["body"]),
             _ => Err("unknown command".into()),
+        }
+    }
+
+    /// Tell local helpers (`solinear mcp`, run by an AI agent here) where the control endpoint is. The file sits in
+    /// this user's own app-data folder; the endpoint is loopback only and needs the token in it.
+    pub fn publish_control(self: &Arc<Self>) {
+        let (port, token) = self.ctl_start();
+        let _ = std::fs::create_dir_all(store::data_dir());
+        let _ = std::fs::write(store::data_dir().join("control.json"), json!({"port": port, "token": token}).to_string());
+    }
+
+    /// Hosts an AI agent here can reach (mcp.rs), and whether each allows it.
+    fn ai_hosts(self: &Arc<Self>) -> R {
+        let all = self.hosts()?;
+        Ok(Value::Array(all.as_array().into_iter().flatten().map(|h| json!({
+            "name": h["name"], "ip": h["ip"], "os": h["os"], "ai_control": h["ai_control"].as_bool().unwrap_or(false),
+        })).collect()))
+    }
+
+    /// One AI request to a host's agent (control.rs there).
+    fn ai_call(self: &Arc<Self>, ip: &str, op: &str, body: &Value) -> R {
+        if !["screenshot", "act", "run"].contains(&op) {
+            return Err("unknown op".into());
+        }
+        let body = if body.is_object() { body.clone() } else { json!({}) };
+        match self.net.agent("POST", ip, &format!("/ai/{op}"), Some(body), Duration::from_secs(40))? {
+            (200, v) => Ok(v),
+            (404, _) => Err("That device's Solinear is too old for AI control: update it.".into()),
+            (code, v) => Err(v["error"].as_str().map_or(format!("error {code}"), String::from)),
         }
     }
 
@@ -291,7 +358,7 @@ impl App {
             return Ok(());
         }
         let (Some(login), Some(ip)) = (me.login.clone(), me.ip.clone()) else { return Err("Not signed in.".into()) };
-        let hooks = HostHooks { app: self.clone(), name: me.name.clone().unwrap_or_default() };
+        let hooks = HostHooks { app: self.clone(), name: me.name.clone().unwrap_or_default(), ai_noticed: Mutex::new(None) };
         let secret = uuid::Uuid::new_v4().simple().to_string();
         let bind = self.net.agent_bind(&ip);
         let agent = Arc::new(Agent { owner: login.clone(), whois: self.net.clone(), hooks: Arc::new(hooks), secret: Some(secret.clone()) });
@@ -427,7 +494,17 @@ impl App {
         let s = |k, d: &str| c.get(k).and_then(Value::as_str).unwrap_or(d).to_string();
         let b = |k, d| c.get(k).and_then(Value::as_bool).unwrap_or(d);
         Ok(json!({"quality": s("quality", "auto"), "display_mode": s("display_mode", moonlight::DEFAULT_DISPLAY_MODE),
-                  "reverse_scroll": b("reverse_scroll", false), "match_keys": b("match_keys", true)}))
+                  "reverse_scroll": b("reverse_scroll", false), "match_keys": b("match_keys", true),
+                  "ai_control": b("ai_control", false), "ai_shell": b("ai_shell", false)}))
+    }
+
+    /// Whether AI agents on the owner's other devices may use this computer (control.rs); commands need both.
+    pub fn set_ai(self: &Arc<Self>, control: bool, shell: bool) -> R {
+        self.save_cfg(|c| {
+            c.insert("ai_control".into(), control.into());
+            c.insert("ai_shell".into(), (control && shell).into());
+        });
+        self.settings()
     }
 
     pub fn save_settings(self: &Arc<Self>, quality: String, display_mode: String, reverse_scroll: bool, match_keys: bool) -> R {
@@ -746,6 +823,7 @@ commands! {
     disconnect();
     update_check();
     update_install();
+    set_ai(control: bool, shell: bool);
 }
 
 #[cfg(test)]

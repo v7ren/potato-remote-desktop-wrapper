@@ -218,11 +218,17 @@ const save = async () => {
 function paintSettings() {
   for (const seg of document.querySelectorAll("#page-settings .seg"))
     for (const b of seg.children) b.setAttribute("aria-pressed", String(settings[seg.dataset.key] === b.dataset.v));
-  for (const id of ["reverse_scroll", "match_keys"]) $(id).setAttribute("aria-checked", String(!!settings[id]));
+  for (const id of ["reverse_scroll", "match_keys", "ai_control", "ai_shell"]) $(id).setAttribute("aria-checked", String(!!settings[id]));
+  $("ai_shell").disabled = !settings.ai_control;
 }
 for (const seg of document.querySelectorAll("#page-settings .seg"))
   for (const b of seg.children) b.onclick = () => { settings[seg.dataset.key] = b.dataset.v; paintSettings(); save(); };
 for (const id of ["reverse_scroll", "match_keys"]) $(id).onclick = () => { settings[id] = !settings[id]; paintSettings(); save(); };
+for (const id of ["ai_control", "ai_shell"]) $(id).onclick = async () => {
+  const want = { control: !!settings.ai_control, shell: !!settings.ai_shell };
+  want[id === "ai_control" ? "control" : "shell"] = !settings[id];
+  try { settings = await invoke("set_ai", want); paintSettings(); } catch (e) { toast("Couldn't save: " + e); }
+};
 async function loadSettings() {
   try { settings = await invoke("settings"); paintSettings(); } catch (e) { toast("Couldn't load settings: " + e); }
 }

@@ -5,8 +5,10 @@ mod agent;
 mod apollo;
 mod autostart;
 mod commands;
+mod control;
 mod instance;
 mod keys;
+mod mcp;
 mod moonlight;
 mod net;
 mod overlay;
@@ -29,6 +31,9 @@ pub fn context() -> tauri::Context {
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--overlay") {
         return overlay::run(); // the stream toolbar process
+    }
+    if std::env::args().nth(1).as_deref() == Some("mcp") {
+        return mcp::run(); // an MCP server for AI agents on this computer; talks to the running Solinear
     }
     if instance::ask_running_to_show() {
         return; // already running (maybe elevated, in the tray): it shows its window, no second UAC prompt
@@ -55,6 +60,7 @@ fn main() {
             let _ = setup.handle.set(a.handle().clone());
             let h = a.handle().clone();
             instance::serve(lock, move || tray::show_window(&h));
+            setup.publish_control();
             let switches = tray::build(a.handle(), setup.clone(), setup.is_host())?;
             let _ = setup.tray.set(switches);
             if background {
@@ -75,7 +81,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             state, sign_in, switch_account, set_hosting, hosts, settings, save_settings, play, set_autostart, session, disconnect,
-            update_check, update_install
+            update_check, update_install, set_ai
         ])
         .build(context())
         .expect("failed to build Solinear")

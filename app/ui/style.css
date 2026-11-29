@@ -58,6 +58,7 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .switch[aria-checked="true"] { background: var(--text); border-color: var(--text); }
 .switch[aria-checked="true"]::after { transform: translateX(22px); background: var(--bg); }
 .switch.lg { width: 64px; height: 32px; }
+.switch:disabled { opacity: .35; cursor: not-allowed; }
 .switch.lg::after { top: 3px; left: 3px; width: 24px; height: 24px; }
 .switch.lg[aria-checked="true"]::after { transform: translateX(32px); }
 .switch:disabled { opacity: .4; cursor: not-allowed; }

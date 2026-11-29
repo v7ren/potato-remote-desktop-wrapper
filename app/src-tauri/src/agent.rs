@@ -22,7 +22,18 @@ pub trait Hooks: Send + Sync {
     fn keys(&self, client_os: &str) -> bool;
     /// True if the server restarted.
     fn screen(&self, id: &str) -> bool;
+    /// What the owner lets AI agents do here: (control = screenshot and input, shell = commands). Off by default.
+    fn ai_allowed(&self) -> (bool, bool) {
+        (false, false)
+    }
+    /// `op` is "screenshot", "act" or "run", already allowed.
+    fn ai(&self, _op: &str, _body: &Value) -> (u16, Value) {
+        err(404, "not found")
+    }
 }
+
+/// Requests are small, but an `act` batch with typed text can pass 4 KB.
+pub const MAX_BODY: usize = 16 << 10;
 
 pub const ACTIONS: [&str; 7] = ["lock", "signout", "restart", "shutdown", "explorer", "taskmgr", "control"];
 
@@ -44,7 +55,8 @@ impl Agent {
         if method == "GET" && path == "/info" {
             return (200, self.hooks.info());
         }
-        if method != "POST" || !["/pair", "/cancel", "/action", "/keys", "/screen"].contains(&path) {
+        let ai = path.strip_prefix("/ai/").filter(|op| ["screenshot", "act", "run"].contains(op));
+        if method != "POST" || (ai.is_none() && !["/pair", "/cancel", "/action", "/keys", "/screen"].contains(&path)) {
             return err(404, "not found");
         }
         if self.owner.is_empty() || !login.is_some_and(|l| l.eq_ignore_ascii_case(&self.owner)) {
@@ -54,12 +66,20 @@ impl Agent {
             self.hooks.cancel(peer); // only ever the caller's own pending request
             return (200, json!({"status": true}));
         }
-        if body.len() > 4096 {
+        if body.len() > MAX_BODY {
             return err(413, "too large");
         }
         let Ok(body) = serde_json::from_slice::<Value>(if body.is_empty() { b"{}" } else { body }) else {
             return err(400, "bad json");
         };
+        if let Some(op) = ai {
+            let (control, shell) = self.hooks.ai_allowed();
+            if !control || (op == "run" && !shell) {
+                let what = if control { "AI agents may not run commands" } else { "AI control is off" };
+                return err(403, &format!("{what} on this computer. Turn it on in Solinear's settings there."));
+            }
+            return self.hooks.ai(op, &body);
+        }
         let s = |k: &str| body[k].as_str().unwrap_or("").to_string();
         match path {
             "/action" => {
@@ -124,7 +144,7 @@ pub fn serve(addr: &str, agent: Arc<Agent>) -> std::io::Result<Running> {
             let agent = agent.clone();
             std::thread::spawn(move || {
                 let mut body = Vec::new();
-                let _ = req.as_reader().take(4097).read_to_end(&mut body);
+                let _ = req.as_reader().take(MAX_BODY as u64 + 1).read_to_end(&mut body);
                 let peer = req.remote_addr().map(|a| a.ip().to_string()).unwrap_or_default();
                 let header = |n: &str| req.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(n)).map(|h| h.value.as_str().to_string());
                 let login = match &agent.secret {
@@ -150,6 +170,7 @@ mod tests {
     struct Fake {
         login: Mutex<Option<String>>,
         log: Mutex<Vec<String>>,
+        ai: Mutex<(bool, bool)>,
     }
 
     impl Whois for Fake {
@@ -179,6 +200,13 @@ mod tests {
             self.log.lock().unwrap().push(format!("screen:{id}"));
             true
         }
+        fn ai_allowed(&self) -> (bool, bool) {
+            *self.ai.lock().unwrap()
+        }
+        fn ai(&self, op: &str, _body: &Value) -> (u16, Value) {
+            self.log.lock().unwrap().push(format!("ai:{op}"));
+            (200, json!({"ok": true}))
+        }
     }
 
     struct T {
@@ -188,7 +216,7 @@ mod tests {
 
     impl T {
         fn new() -> T {
-            let fake = Arc::new(Fake { login: Mutex::new(Some("owner@gmail.com".into())), log: Mutex::new(vec![]) });
+            let fake = Arc::new(Fake { login: Mutex::new(Some("owner@gmail.com".into())), log: Mutex::new(vec![]), ai: Mutex::new((false, false)) });
             let agent = Arc::new(Agent { owner: "owner@gmail.com".into(), whois: fake.clone(), hooks: fake.clone(), secret: None });
             T { fake, run: serve("127.0.0.1:0", agent).unwrap() }
         }
@@ -206,6 +234,27 @@ mod tests {
         fn log(&self) -> Vec<String> {
             self.fake.log.lock().unwrap().clone()
         }
+    }
+
+    #[test]
+    fn ai_control_only_when_the_owner_turned_it_on() {
+        let t = T::new();
+        assert_eq!(t.post("/ai/screenshot", json!({})).0, 403); // off by default
+        *t.fake.ai.lock().unwrap() = (true, false);
+        assert_eq!(t.post("/ai/screenshot", json!({})).0, 200);
+        assert_eq!(t.post("/ai/act", json!({"actions": []})).0, 200);
+        assert_eq!(t.post("/ai/run", json!({"command": "x"})).0, 403); // commands are a separate switch
+        *t.fake.ai.lock().unwrap() = (true, true);
+        assert_eq!(t.post("/ai/run", json!({"command": "x"})).0, 200);
+        assert_eq!(t.post("/ai/format", json!({})).0, 404);
+        t.who(Some("someone@else.com"));
+        assert_eq!(t.post("/ai/run", json!({"command": "x"})).0, 403); // never another account
+        t.who(None);
+        assert_eq!(t.post("/ai/screenshot", json!({})).0, 403);
+        assert_eq!(t.log(), ["ai:screenshot", "ai:act", "ai:run"]);
+        let big = "x".repeat(MAX_BODY + 10);
+        t.who(Some("owner@gmail.com"));
+        assert_eq!(t.post("/ai/act", json!({"actions": [{"kind": "type", "text": big}]})).0, 413);
     }
 
     #[test]
@@ -293,7 +342,7 @@ mod tests {
 
     #[test]
     fn behind_helper_only_the_secret_makes_a_caller_known() {
-        let fake = Arc::new(Fake { login: Mutex::new(Some("owner@gmail.com".into())), log: Mutex::new(vec![]) });
+        let fake = Arc::new(Fake { login: Mutex::new(Some("owner@gmail.com".into())), log: Mutex::new(vec![]), ai: Mutex::new((false, false)) });
         let agent = Arc::new(Agent { owner: "owner@gmail.com".into(), whois: fake.clone(), hooks: fake.clone(), secret: Some("s3cret".into()) });
         let run = serve("127.0.0.1:0", agent).unwrap();
         let post = |hs: &[(&str, &str)]| {

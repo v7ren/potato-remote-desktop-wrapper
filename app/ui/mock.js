@@ -2,7 +2,7 @@
 (() => {
   const listeners = {};
   let st = { signed_in: false, account: "ren@example.com", device_name: "Ren-MacBook", is_host: false, can_host: true, mac: false, missing: [], error: null, start_at_login: false };
-  let settings = { quality: "auto", display_mode: "borderless", reverse_scroll: false, match_keys: true };
+  let settings = { quality: "auto", display_mode: "borderless", reverse_scroll: false, match_keys: true, ai_control: false, ai_shell: false };
   const hosts = [
     { name: "Ren-pc", ip: "100.64.0.2", os: "windows", online: true, direct: true, ms: 12, this_device: true,
       screens: [{ id: "\\\\.\\DISPLAY1", name: "Display 1", w: 2560, h: 1440, primary: true }, { id: "\\\\.\\DISPLAY2", name: "Display 2", w: 1920, h: 1080, primary: false }] },
@@ -25,6 +25,7 @@
     hosts: () => hosts,
     settings: () => settings,
     save_settings: (s) => (settings = s),
+  set_ai: ({ control, shell }) => (settings = { ...settings, ai_control: control, ai_shell: control && shell }),
     update_check: () => ({ current: 41, available: q.has("update") ? 42 : null }),
     update_install: () => new Promise(() => {}),
     session: () => (q.has("live") ? { ip: "100.64.0.2", name: "Ren-pc", screen: 2, screens: 2 } : null),

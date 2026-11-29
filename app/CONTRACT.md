@@ -30,9 +30,10 @@ app/
 | `sign_in` | - | `{url}` (UI opens nothing itself; Rust opens the browser) |
 | `switch_account` | - | `{url}`: logs the helper out and starts a new login |
 | `set_hosting` | `{enabled: bool}` | state |
-| `hosts` | - | `[{name, ip, os: "windows"|"mac", online, direct: bool, ms: num|null, screens: [{id, name, w, h, primary}]}]` |
-| `settings` | - | `{quality: "auto"|"smoother"|"sharper", display_mode: "borderless"|"fullscreen"|"windowed", reverse_scroll, match_keys}` |
+| `hosts` | - | `[{name, ip, os: "windows"|"mac", online, direct: bool, ms: num|null, screens: [{id, name, w, h, primary, x, y}], ai_control: bool}]` |
+| `settings` | - | `{quality: "auto"|"smoother"|"sharper", display_mode: "borderless"|"fullscreen"|"windowed", reverse_scroll, match_keys, ai_control, ai_shell}` |
 | `save_settings` | same object | settings |
+| `set_ai` | `{control: bool, shell: bool}` | settings (shell is only on with control) |
 | `play` | `{ip, name, screen: str|null}` | `{ok, error: str|null}` |
 
 Events Rust -> UI: `toast` (string), `state-changed` (no payload: call `state` again).
@@ -102,3 +103,12 @@ Every control request needs `Authorization: Bearer <token>`, else 401. Errors: `
 | `POST /connect {ip}` | `{ok: true}`: client side. Listens on `[::1]` (IPv6 only, so a local Apollo holding the IPv4 ports does not clash) on the same TCP/UDP ports and forwards over the tailnet to `<ip>:<same port>`. Replaces the previous target. Point Moonlight at `[::1]:57989` |
 | `POST /disconnect` | `{ok: true}` |
 | `ANY /peer/<ip>/agent/<path...>` | proxies method, query, body and Content-Type to `http://<ip>:57980/<path>` through tsnet, 30s timeout (a host restarting its server takes up to 20s); returns the agent's status and body (502 `{error}` if unreachable) |
+
+## AI control
+
+A host whose owner turned on Settings → AI control answers `POST /ai/screenshot`, `/ai/act` and (with "also run
+commands") `/ai/run` on its agent, to the owner's account only (agent.rs; the work is in control.rs). On the
+controlling device, `solinear mcp` is an MCP server over stdio with the tools `list_hosts`, `screenshot`, `act` and
+`run`; it reaches hosts through the running Solinear (control.json in its data folder). Add it to Claude Code:
+`claude mcp add solinear -- "C:\Program Files\Solinear\solinear.exe" mcp` (on a Mac:
+`/Applications/Solinear.app/Contents/MacOS/solinear`).

@@ -10,6 +10,11 @@ pub struct Screen {
     pub w: u32,
     pub h: u32,
     pub primary: bool,
+    /// top-left on the desktop (input coordinates); older hosts don't send it
+    #[serde(default)]
+    pub x: i32,
+    #[serde(default)]
+    pub y: i32,
 }
 
 /// A host's `/info` screens. Older hosts send no ids: those get "#<position>", which can only be switched to
@@ -56,7 +61,9 @@ pub fn list() -> Vec<Screen> {
                 id: dev,
                 w: (r.right - r.left) as u32,
                 h: (r.bottom - r.top) as u32,
-                primary: mi.monitorInfo.dwFlags & 1 != 0 // MONITORINFOF_PRIMARY,
+                primary: mi.monitorInfo.dwFlags & 1 != 0, // MONITORINFOF_PRIMARY
+                x: r.left,
+                y: r.top,
             });
         }
         true.into()
@@ -76,7 +83,7 @@ pub fn list() -> Vec<Screen> {
 #[cfg(not(windows))]
 pub fn list() -> Vec<Screen> {
     let (w, h, _) = crate::quality::screen();
-    vec![Screen { id: "0".into(), name: "Display 1".into(), w, h, primary: true }]
+    vec![Screen { id: "0".into(), name: "Display 1".into(), w, h, primary: true, x: 0, y: 0 }]
 }
 
 #[cfg(test)]

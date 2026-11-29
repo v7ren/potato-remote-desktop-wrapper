@@ -3205,6 +3205,8 @@ dependencies = [
 name = "solinear"
 version = "0.2.0"
 dependencies = [
+ "base64 0.21.7",
+ "png",
  "rand",
  "serde",
  "serde_json",
