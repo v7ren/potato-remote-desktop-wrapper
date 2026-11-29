@@ -128,6 +128,10 @@ $("fullBtn").onclick = () => call("toolbar_combo", { key: "x" });
 const setGaming = (on) => {
   gaming = on; $("gameBtn").setAttribute("aria-pressed", String(on));
   $("gameBtn").ariaLabel = `Gaming mode ${on ? "on" : "off"} (${MOD}+M)`;
+  // while the mouse is captured you can't hover for the hint: say how to get out, right under the bar
+  $("gameNote").innerHTML = `<b>${MOD}+M</b> to exit gaming mode`;
+  $("gameNote").hidden = !on;
+  fit();
   if (tipFor === "gameBtn") showTip("gameBtn");
 };
 setGaming(false);
