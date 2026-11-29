@@ -273,7 +273,13 @@ pub fn stream(addr: &str, o: &Opts, direct: bool, on_line: OnLine) -> std::io::R
     if !patched() {
         return Ok((c.spawn()?, None));
     }
-    // stderr stays as is: Moonlight then keeps writing its log file
+    // Windows: stderr stays as is, so Moonlight keeps writing its own log file. The Mac's Moonlight logs only to
+    // stderr: keep the last stream's in Solinear's folder, for when a stream fails.
+    if MAC {
+        if let Ok(f) = std::fs::File::create(store::data_dir().join("moonlight-stream.log")) {
+            c.stderr(f);
+        }
+    }
     let mut child = c.env("SOLINEAR_CONTROL", "1").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     let stdin = child.stdin.take().expect("piped");
     let out = child.stdout.take().expect("piped");

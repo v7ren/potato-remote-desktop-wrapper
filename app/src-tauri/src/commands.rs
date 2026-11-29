@@ -216,6 +216,9 @@ impl App {
     }
 
     fn on_stream_line(self: &Arc<Self>, id: u64, line: &str) {
+        if let Some(e) = line.strip_prefix("error ") {
+            return self.toast(&format!("Stream error: {e}")); // Moonlight's own message, otherwise never seen
+        }
         if line == "toolbar more" {
             return self.spawn_overlay(true); // the full menu (quality, resolution, host actions)
         }
