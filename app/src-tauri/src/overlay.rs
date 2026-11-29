@@ -93,8 +93,14 @@ pub fn run() {
                 .title("Solinear toolbar").inner_size(PILL.0, PILL.1).position(x, y)
                 .decorations(false).transparent(true).shadow(false).always_on_top(true).skip_taskbar(true).resizable(false)
                 // the menu takes focus so a click back into the stream (focus lost) closes it; the pill never does
-                .focused(menu_only).build()?;
+                .focused(menu_only).visible(!menu_only).build()?;
             if menu_only {
+                // under the pointer, which just clicked MORE: on the stream's own screen, not the saved pill spot
+                if let Ok(p) = app.cursor_position() {
+                    let s = win.scale_factor().unwrap_or(1.0);
+                    let _ = win.set_position(tauri::PhysicalPosition::new(p.x - 24.0 * s, p.y + 8.0 * s));
+                }
+                let _ = win.show(); // only once it's there: no flash on the main screen
                 let _ = win.set_focus();
             }
             #[cfg(target_os = "macos")]
