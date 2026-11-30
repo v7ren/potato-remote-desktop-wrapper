@@ -89,6 +89,7 @@ static bool send_magic(const uint8_t mac[6]) {
 static void on_udp(microlink_udp_socket_t *sock, uint32_t src_ip, uint16_t src_port,
                    const uint8_t *data, size_t len, void *arg) {
     static int64_t last_wake_us;
+    static uint8_t last_mac[6];
     char msg[64];
     size_t n = len < sizeof(msg) - 1 ? len : sizeof(msg) - 1;
     memcpy(msg, data, n);
@@ -110,10 +111,11 @@ static void on_udp(microlink_udp_socket_t *sock, uint32_t src_ip, uint16_t src_p
         reply = log;
     } else if (strncmp(msg, "wake ", 5) == 0 && parse_mac(msg + 5, mac)) {
         int64_t now = esp_timer_get_time();
-        if (now - last_wake_us < 1000000) {
-            reply = "busy"; /* one wake a second is plenty */
+        if (now - last_wake_us < 1000000 && memcmp(mac, last_mac, 6) == 0) {
+            reply = "busy"; /* the same card once a second is plenty (each of a PC's cards gets its own) */
         } else {
             last_wake_us = now;
+            memcpy(last_mac, mac, 6);
             reply = send_magic(mac) ? "ok" : "fail";
             screen_event("wake %02X%02X%02X%02X%02X%02X %s", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], reply);
         }
