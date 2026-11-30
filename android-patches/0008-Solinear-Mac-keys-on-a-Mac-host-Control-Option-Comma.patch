@@ -1,0 +1,210 @@
+From 34ce6097bf9ae63b281d9814b9bf607b3cb3c512 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Mon, 30 Nov 2026 18:20:50 +0800
+Subject: [PATCH] Solinear: Mac keys on a Mac host (Control, Option, Command,
+ Shift on the same codes; Mac shortcuts; Return and forward delete; Desktop =
+ F11, Force quit for Ctrl+Alt+Del); debug demo_os extra
+
+---
+ .../java/com/solinear/DevicesActivity.java    |  2 +-
+ .../java/com/solinear/stream/KeyBarView.java  | 53 ++++++++++++++-----
+ .../com/solinear/stream/StreamControls.java   |  8 ++-
+ 3 files changed, 47 insertions(+), 16 deletions(-)
+
+diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
+index 083e4b08..1eac88fd 100644
+--- a/app/src/main/java/com/solinear/DevicesActivity.java
++++ b/app/src/main/java/com/solinear/DevicesActivity.java
+@@ -171,7 +171,7 @@ public class DevicesActivity extends Activity {
+         if (com.limelight.BuildConfig.DEBUG && demo != null) {
+             startActivity(new Intent(this, Game.class).putExtra(Game.EXTRA_HOST, "127.0.0.1").putExtra(Game.EXTRA_PORT, 9)
+                     .putExtra(Game.EXTRA_APP_ID, 1).putExtra(Game.EXTRA_APP_NAME, "Desktop").putExtra(Game.EXTRA_PC_UUID, "demo")
+-                    .putExtra(Game.EXTRA_PC_NAME, "Demo").putExtra("SolinearIp", demo).putExtra("SolinearOs", "windows").putExtra("SolinearDemo", true));
++                    .putExtra(Game.EXTRA_PC_NAME, "Demo").putExtra("SolinearIp", demo).putExtra("SolinearOs", getIntent().getStringExtra("demo_os") != null ? getIntent().getStringExtra("demo_os") : "windows").putExtra("SolinearDemo", true));
+         }
+ 
+         bg(() -> {
+diff --git a/app/src/main/java/com/solinear/stream/KeyBarView.java b/app/src/main/java/com/solinear/stream/KeyBarView.java
+index abc0a3e2..332f7a6b 100644
+--- a/app/src/main/java/com/solinear/stream/KeyBarView.java
++++ b/app/src/main/java/com/solinear/stream/KeyBarView.java
+@@ -59,6 +59,20 @@ public class KeyBarView extends LinearLayout {
+             {"F1", "F2", "F3", "F4", "F5", "F6"}, {"F7", "F8", "F9", "F10", "F11", "F12"},
+             {"`", "Esc", "Tab", "PrtScr", "ScrLk", "Pause"}, {"", "▲", "", "Ins", "Home", "PgUp"},
+             {"◀", "▼", "▶", "Del", "End", "PgDn"}, {"-", "=", "[", "]", "\\", ";", "'", ",", ".", "/"}};
++    // Mac host: same key codes, Mac names (the host maps Win to Command, Alt to Option). Shown in Mac order.
++    private static final int[] MAC_MOD_ORDER = {0, 2, 3, 1}; // Control, Option, Command, Shift
++    private static final String[] MAC_MOD_LABELS = {"⌃", "⇧", "⌥", "⌘"};
++    private static final String[] MAC_MOD_NAMES = {"Control", "Shift", "Option", "Command"};
++    private static final String[][] MAC_ABC_ROWS = {
++            ABC_ROWS[0], ABC_ROWS[1], {"⌨", "Z", "X", "C", "V", "B", "N", "M", "Space:2", "Return:2"}, ABC_ROWS[3]};
++    private static final String[][] MAC_MORE_ROWS = {
++            MORE_ROWS[0], MORE_ROWS[1], {"`", "Esc", "Tab", "", "", ""}, {"", "▲", "", "", "Home", "PgUp"},
++            {"◀", "▼", "▶", "⌦", "End", "PgDn"}, MORE_ROWS[5]};
++    // "label|combo"
++    private static final String[] MAC_SHORTCUTS = {"⌘C|cmd+c", "⌘V|cmd+v", "⌘X|cmd+x", "⌘Z|cmd+z", "⇧⌘Z|cmd+shift+z",
++            "⌘A|cmd+a", "⌘S|cmd+s", "⌘F|cmd+f", "⌘Tab|cmd+tab", "⌘Space|cmd+space", "⌘W|cmd+w", "⌘Q|cmd+q",
++            "⌃↑ Mission|ctrl+up", "Desktop F11|f11", "⇧⌘3|cmd+shift+3", "⇧⌘4|cmd+shift+4", "⌥⌘Esc|alt+cmd+esc",
++            "⌃⌘Q Lock|ctrl+cmd+q"};
+     private static final String[] SHORTCUTS = {"Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+Z", "Ctrl+Y", "Ctrl+A",
+             "Ctrl+S", "Alt+Tab", "Alt+F4", "Win+D", "Win+E", "Ctrl+Shift+Esc", "Ctrl+Alt+Del"};
+     private static final int ABC = 0, MORE = 1, CUSTOM = 2, SHORTCUT = 3;
+@@ -73,6 +87,7 @@ public class KeyBarView extends LinearLayout {
+     private Key customKey, shortcutKey, moreKey;
+     private boolean open, solinear, imeSeen; // solinear: our keys are showing instead of the phone keyboard
+     private int page = ABC;
++    private boolean mac;
+ 
+     public KeyBarView(Context ctx, Listener listener) {
+         super(ctx);
+@@ -298,7 +313,7 @@ public class KeyBarView extends LinearLayout {
+         switch (l) {
+             case "⌫": return 0x08;
+             case "Space": return 0x20;
+-            case "Enter": return 0x0D;
++            case "Enter": case "Return": return 0x0D;
+             case "Esc": return 0x1B;
+             case "Tab": return 0x09;
+             case "PrtScr": return 0x2C;
+@@ -313,7 +328,7 @@ public class KeyBarView extends LinearLayout {
+             case "End": return 0x23;
+             case "PgUp": return 0x21;
+             case "PgDn": return 0x22;
+-            case "Del": return 0x2E;
++            case "Del": case "⌦": return 0x2E;
+             default: return -1;
+         }
+     }
+@@ -325,7 +340,8 @@ public class KeyBarView extends LinearLayout {
+         for (String part : s.toLowerCase(Locale.ROOT).split("\\+")) {
+             String p = part.trim();
+             int m = p.equals("ctrl") || p.equals("control") ? 0xA2 : p.equals("shift") ? 0xA0
+-                    : p.equals("alt") ? 0xA4 : p.equals("win") || p.equals("cmd") ? 0x5B : -1;
++                    : p.equals("alt") || p.equals("option") || p.equals("opt") ? 0xA4
++                    : p.equals("win") || p.equals("cmd") || p.equals("command") ? 0x5B : -1;
+             if (m >= 0) mods.add(m);
+             else if (k >= 0 || (k = namedVk(p)) < 0) return null;
+         }
+@@ -349,6 +365,7 @@ public class KeyBarView extends LinearLayout {
+             case "space": return 0x20;
+             case "del": case "delete": return 0x2E;
+             case "backspace": return 0x08;
++            case "return": return 0x0D;
+             case "left": return 0x25;
+             case "up": return 0x26;
+             case "right": return 0x27;
+@@ -369,6 +386,15 @@ public class KeyBarView extends LinearLayout {
+         for (int i = vks.length - 1; i >= 0; i--) if (!skip[i]) listener.key((short) vks[i], false);
+     }
+ 
++    /** Mac host: Mac key names, order and shortcuts (the codes sent stay the same). */
++    public void setMac(boolean on) {
++        if (mac == on) return;
++        mac = on;
++        buildBar();
++        paintBar();
++        if (solinear) buildBody();
++    }
++
+     // ---- bar and pages ----
+ 
+     private void buildBar() {
+@@ -377,10 +403,10 @@ public class KeyBarView extends LinearLayout {
+         shortcutKey = key("Shortcut", K_TOGGLE, 1.4f, () -> togglePage(SHORTCUT), 10);
+         bar.addView(customKey);
+         bar.addView(shortcutKey);
+-        for (int i = 0; i < 4; i++) {
+-            final int m = i;
+-            Key k = key(MOD_LABELS[i], K_MOD, 1, null, 11);
+-            k.setContentDescription(i == 3 ? "Win" : MOD_LABELS[i]);
++        for (int j = 0; j < 4; j++) {
++            final int m = mac ? MAC_MOD_ORDER[j] : j, i = m;
++            Key k = key(mac ? MAC_MOD_LABELS[i] : MOD_LABELS[i], K_MOD, 1, null, mac ? 13 : 11);
++            k.setContentDescription(mac ? MAC_MOD_NAMES[i] : i == 3 ? "Win" : MOD_LABELS[i]);
+             k.hold(() -> {
+                 latch.press(m, SystemClock.uptimeMillis());
+                 toSolinear();
+@@ -426,9 +452,9 @@ public class KeyBarView extends LinearLayout {
+         body.setVisibility(solinear ? VISIBLE : GONE);
+         if (!solinear) return;
+         if (page == ABC || page == MORE) {
+-            for (String[] r : page == ABC ? ABC_ROWS : MORE_ROWS) body.addView(keyRow(r));
++            for (String[] r : page == ABC ? (mac ? MAC_ABC_ROWS : ABC_ROWS) : (mac ? MAC_MORE_ROWS : MORE_ROWS)) body.addView(keyRow(r));
+         } else if (page == SHORTCUT) {
+-            grid(SHORTCUTS, false);
++            grid(mac ? MAC_SHORTCUTS : SHORTCUTS, false);
+         } else {
+             ArrayList<String> combos = new ArrayList<>();
+             for (String c : prefs.getString("custom_combos", "").split("\n")) if (!c.isEmpty()) combos.add(c);
+@@ -475,9 +501,10 @@ public class KeyBarView extends LinearLayout {
+                 k = key("+", K_PLAIN, 1, this::addCustomDialog, 12);
+                 k.setContentDescription("Add custom shortcut");
+             } else {
+-                String c = items[i];
+-                k = key(c, K_PLAIN, 1, () -> sendCombo(c), 12);
+-                if (custom) k.onLong = () -> removeCustom(c);
++                String[] lc = items[i].split("[|]"); // "label|combo", or the combo itself
++                String c = lc[lc.length - 1], item = items[i];
++                k = key(lc[0], K_PLAIN, 1, () -> sendCombo(c), 12);
++                if (custom) k.onLong = () -> removeCustom(item);
+             }
+             r.addView(k);
+         }
+@@ -494,7 +521,7 @@ public class KeyBarView extends LinearLayout {
+ 
+     private void addCustomDialog() {
+         EditText et = new EditText(getContext());
+-        et.setHint("ctrl+shift+s");
++        et.setHint(mac ? "cmd+shift+s" : "ctrl+shift+s");
+         et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+         new AlertDialog.Builder(getContext()).setTitle("Custom shortcut").setView(et)
+                 .setNegativeButton(android.R.string.cancel, null)
+diff --git a/app/src/main/java/com/solinear/stream/StreamControls.java b/app/src/main/java/com/solinear/stream/StreamControls.java
+index a5756869..7d622c02 100644
+--- a/app/src/main/java/com/solinear/stream/StreamControls.java
++++ b/app/src/main/java/com/solinear/stream/StreamControls.java
+@@ -64,12 +64,14 @@ public class StreamControls {
+     private final FrameLayout scrim;
+     private final LinearLayout panel;
+     private int mods;
++    private final boolean mac; // Mac host: Mac shortcuts on the menu (Win = Command, Alt = Option there)
+ 
+     public StreamControls(Game game, FrameLayout root, NvConnection conn, String hostIp, String hostOs) {
+         this.game = game;
+         this.root = root;
+         this.conn = conn;
+         this.hostIp = hostIp;
++        mac = "mac".equalsIgnoreCase(hostOs);
+         sp = game.getSharedPreferences("solinear", Context.MODE_PRIVATE);
+         moon = PreferenceManager.getDefaultSharedPreferences(game);
+ 
+@@ -94,6 +96,7 @@ public class StreamControls {
+             public void close() { kbFab.setVisibility(View.VISIBLE); menuFab.setVisibility(View.VISIBLE); }
+         });
+         keyBar.setVisibility(View.GONE);
++        keyBar.setMac(mac);
+         root.addView(keyBar, new FrameLayout.LayoutParams(
+                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+ 
+@@ -257,7 +260,7 @@ public class StreamControls {
+             label(v).setText(AndroidAudioRenderer.muted ? "SOUND OFF" : "SOUND ON");
+         });
+         acts.add(sound);
+-        acts.add(tile("▭", "Desktop", false, closing(() -> combo(0x5B, 0x44))));
++        acts.add(tile("▭", "Desktop", false, closing(() -> { if (mac) combo(0x7A); else combo(0x5B, 0x44); }))); // F11 / Win+D
+         acts.add(tile("⊡", "Lock", false, closing(() -> hostAction("lock"))));
+         View rot = tile("⟳", "Rotate: " + ROT[sp.getInt("rotation", 0) % 3], false, null);
+         rot.setOnClickListener(v -> {
+@@ -272,7 +275,8 @@ public class StreamControls {
+         acts.add(tile("▤", "Task Mgr", false, closing(() -> hostAction("taskmgr"))));
+         acts.add(tile("▦", "Files", false, closing(() -> hostAction("explorer"))));
+         acts.add(tile("⇪", "Send files", false, closing(this::pickFiles)));
+-        acts.add(tile("⌘", "C+A+Del", false, closing(() -> combo(0xA2, 0xA4, 0x2E))));
++        if (mac) acts.add(tile("⌘", "Force quit", false, closing(() -> combo(0xA4, 0x5B, 0x1B)))); // ⌥⌘Esc
++        else acts.add(tile("⌘", "C+A+Del", false, closing(() -> combo(0xA2, 0xA4, 0x2E))));
+         panel.addView(grid(acts));
+ 
+         panel.addView(section("Mouse"));
+-- 
+2.51.1.windows.1
+
