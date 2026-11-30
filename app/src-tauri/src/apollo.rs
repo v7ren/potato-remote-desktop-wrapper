@@ -286,6 +286,34 @@ pub fn run_action(name: &str) -> bool {
     store::quiet(Command::new(a[0]).args(&a[1..])).spawn().is_ok()
 }
 
+/// This machine's network-card addresses, for Wake-on-LAN from a waker on its network (waker/).
+pub fn macs() -> Vec<String> {
+    static MACS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    MACS.get_or_init(|| {
+        let out = if MAC {
+            Command::new("ifconfig").output()
+        } else {
+            store::quiet(Command::new("getmac").args(["/fo", "csv", "/nh"])).output()
+        };
+        parse_macs(&String::from_utf8_lossy(&out.map(|o| o.stdout).unwrap_or_default()))
+    }).clone()
+}
+
+/// Every "AA:BB:CC:DD:EE:FF" (or with '-') in `getmac`/`ifconfig` output, upper-case with ':', no duplicates.
+fn parse_macs(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in text.split(|c: char| !(c.is_ascii_hexdigit() || c == ':' || c == '-')) {
+        let parts: Vec<&str> = w.split([':', '-']).collect();
+        if parts.len() == 6 && parts.iter().all(|p| p.len() == 2) {
+            let m = parts.join(":").to_uppercase();
+            if m != "00:00:00:00:00:00" && !out.contains(&m) && out.len() < 8 {
+                out.push(m);
+            }
+        }
+    }
+    out
+}
+
 /// Sunshine: the pending pairing request that came from this client's address (may be IPv6-mapped).
 pub fn pick_pairing(pairings: &[Value], client_ip: &str) -> Option<String> {
     pairings.iter().find(|p| p["address"].as_str().unwrap_or("").trim_start_matches("::ffff:") == client_ip)
@@ -556,5 +584,13 @@ mod tests {
     fn basic_auth_header() {
         let cfg: Cfg = serde_json::from_value(json!({"apollo_user": "solinear", "apollo_pass": "pw"})).unwrap();
         assert_eq!(basic(&cfg), "Basic c29saW5lYXI6cHc="); // base64("solinear:pw")
+    }
+
+    #[test]
+    fn macs_from_getmac_and_ifconfig() {
+        let win = "\"30-ED-A0-06-68-DC\",\"\\Device\\Tcpip_{X}\"\n\"N/A\",\"Hardware not present\"\n\"30-ed-a0-06-68-dc\",\"dup\"";
+        assert_eq!(parse_macs(win), vec!["30:ED:A0:06:68:DC"]);
+        let mac = "en0: flags=8863\n\tether 3c:22:fb:01:02:03\n\tinet6 fe80::1%en0 prefixlen 64\n\tinet 192.168.0.5";
+        assert_eq!(parse_macs(mac), vec!["3C:22:FB:01:02:03"]);
     }
 }

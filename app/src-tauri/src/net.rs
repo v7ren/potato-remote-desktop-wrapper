@@ -42,6 +42,10 @@ pub trait Net: Whois {
     fn connect(&self, ip: &str) -> Result<String, String>;
     fn disconnect(&self) {}
     fn stop(&self) {}
+    /// One datagram to a tailnet peer, and its answer (Solinear Waker, waker/).
+    fn udp(&self, _ip: &str, _port: u16, _data: &str) -> Result<String, String> {
+        Err("no network helper".into())
+    }
 }
 
 /// Plain HTTP to a host's agent on its tailnet IP (the Stub's path, and tests).
@@ -212,6 +216,10 @@ impl Net for Helper {
     }
     fn disconnect(&self) {
         let _ = self.ok("POST", "/disconnect", Some(json!({})));
+    }
+    fn udp(&self, ip: &str, port: u16, data: &str) -> Result<String, String> {
+        let v = self.ok("POST", "/udp", Some(json!({"ip": ip, "port": port, "data": data})))?;
+        v["reply"].as_str().map(String::from).ok_or("no answer".into())
     }
     fn stop(&self) {
         if let Some((mut child, mut stdin)) = self.proc.lock().unwrap().take() {

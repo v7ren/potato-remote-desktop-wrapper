@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::Emitter;
 
 struct Session {
@@ -54,6 +54,9 @@ pub struct App {
     /// files other devices are sending here (files.rs)
     receiver: files::Receiver,
 }
+
+/// Tailnet name prefix of a Solinear Waker (waker/), the ESP32 that sends Wake-on-LAN at home.
+const WAKER: &str = "solinear-waker";
 
 type R = Result<Value, String>;
 
@@ -106,7 +109,7 @@ impl HostHooks {
 impl Hooks for HostHooks {
     fn info(&self) -> Value {
         json!({"name": self.name, "solinear": 1, "os": if MAC { "mac" } else { "windows" }, "screens": screens::list(),
-               "ai_control": self.ai_allowed().0, "share": 1})
+               "ai_control": self.ai_allowed().0, "share": 1, "macs": apollo::macs()})
     }
     fn submit(&self, pin: &str, name: &str, ip: &str) -> bool {
         apollo::submit_pin(&self.app.cfg.lock().unwrap().clone(), pin, name, ip)
@@ -376,7 +379,7 @@ impl App {
     /// Hosts an AI agent here can reach (mcp.rs), and whether each allows it.
     fn ai_hosts(self: &Arc<Self>) -> R {
         let all = self.hosts()?;
-        Ok(Value::Array(all.as_array().into_iter().flatten().map(|h| json!({
+        Ok(Value::Array(all.as_array().into_iter().flatten().filter(|h| h["online"] == true).map(|h| json!({
             "name": h["name"], "ip": h["ip"], "os": h["os"], "ai_control": h["ai_control"].as_bool().unwrap_or(false),
         })).collect()))
     }
@@ -521,7 +524,8 @@ impl App {
 
     // --- playing ---
     pub fn hosts(self: &Arc<Self>) -> R {
-        let peers: Vec<_> = self.net.peers()?.into_iter().filter(|p| p.online).collect();
+        let all = self.net.peers()?;
+        let peers: Vec<_> = all.iter().filter(|p| p.online).collect();
         // shortcut: matched by computer name, so another PC with the same name would be marked too; rare for one owner
         let me = moonlight::tailnet_name(&moonlight::hostname());
         let me = me.as_str(); // &str: copied into each thread below
@@ -543,7 +547,55 @@ impl App {
             })).collect();
             jobs.into_iter().filter_map(|j| j.join().ok().flatten()).collect()
         });
+        let mut found = found;
+        // remember each host's network cards, so it can be woken once it sleeps (wake below)
+        let saved = {
+            let mut c = self.cfg.lock().unwrap();
+            let mut w = c.get("wake").cloned().unwrap_or(json!({}));
+            let before = w.clone();
+            for h in found.iter().filter(|h| h["macs"].as_array().is_some_and(|m| !m.is_empty())) {
+                w[h["ip"].as_str().unwrap_or_default()] = json!({"name": h["name"], "os": h["os"], "macs": h["macs"]});
+            }
+            if w != before {
+                c.insert("wake".into(), w.clone());
+                let _ = store::save(&c);
+            }
+            w
+        };
+        let waker = all.iter().any(|p| p.online && p.name.starts_with(WAKER));
+        let asleep: Vec<Value> = all.iter().filter(|p| !found.iter().any(|h| h["ip"] == p.ip.as_str()))
+            .filter_map(|p| saved.get(&p.ip).map(|s| json!({"name": s["name"], "os": s["os"], "ip": p.ip, "online": false, "wakeable": waker})))
+            .collect();
+        found.extend(asleep);
         Ok(Value::Array(found))
+    }
+
+    /// Wake a sleeping host: every waker on the tailnet broadcasts its Wake-on-LAN packet (waker/), then wait
+    /// (up to 2 min) for the host to come back online.
+    pub fn wake(self: &Arc<Self>, ip: String) -> R {
+        let macs: Vec<String> = self.cfg.lock().unwrap().get("wake").and_then(|w| w[&ip]["macs"].as_array().cloned())
+            .unwrap_or_default().iter().filter_map(|m| m.as_str().map(String::from)).collect();
+        if macs.is_empty() {
+            return Err("Solinear doesn't know this PC's network card yet: connect to it once while it's on.".into());
+        }
+        let wakers: Vec<_> = self.net.peers()?.into_iter().filter(|p| p.online && p.name.starts_with(WAKER)).collect();
+        if wakers.is_empty() {
+            return Err("No Solinear Waker is online.".into());
+        }
+        let sent = wakers.iter().flat_map(|w| macs.iter().map(move |m| (w, m)))
+            .filter(|(w, m)| matches!(self.net.udp(&w.ip, 9, &format!("wake {m}")).as_deref(), Ok("ok" | "busy")))
+            .count();
+        if sent == 0 {
+            return Err("The waker didn't answer.".into());
+        }
+        let end = Instant::now() + Duration::from_secs(120);
+        while Instant::now() < end {
+            std::thread::sleep(Duration::from_secs(3));
+            if moonlight::agent_info(&*self.net, &ip).is_some() {
+                return Ok(json!({"ok": true}));
+            }
+        }
+        Err("Sent the wake signal, but the PC didn't come online. Is Wake-on-LAN on, and the PC on a network cable?".into())
     }
 
     pub fn settings(self: &Arc<Self>) -> R {
@@ -985,6 +1037,7 @@ commands! {
     switch_account();
     set_hosting(enabled: bool);
     hosts();
+    wake(ip: String);
     settings();
     save_settings(quality: String, display_mode: String, reverse_scroll: bool, match_keys: bool);
     play(ip: String, name: String, screen: Option<String>);

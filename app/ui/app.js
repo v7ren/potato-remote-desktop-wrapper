@@ -172,7 +172,7 @@ function hostCard(host) {
   const streaming = live && live.ip === host.ip;
   if (streaming && live.screen && screens[live.screen - 1]) ui.screen = screens[live.screen - 1].id;  // show what's on screen
 
-  const badge = host.online ? `${host.direct ? "Direct" : "Relayed"}${host.ms != null ? ` · ${host.ms}ms` : ""}` : "Offline";
+  const badge = host.online ? `${host.direct ? "Direct" : "Relayed"}${host.ms != null ? ` · ${host.ms}ms` : ""}` : host.wakeable ? "Asleep" : "Offline";
   const pick = screens.length > 1
     ? h("div.seg.sm", { role: "group", "aria-label": "Screen" }, screens.map((s, i) => {
         const b = h("button", { "aria-pressed": String(s.id === ui.screen), title: `${s.w}×${s.h}${s.primary ? " · main" : ""}` }, `Screen ${i + 1}`);
@@ -198,9 +198,11 @@ function hostCard(host) {
   };
   ui.repaint = () => paint();
   const btn = h("button.btn" + (streaming ? ".stop" : ""), {});
+  const wake = !host.online && host.wakeable;  // asleep, and a Solinear Waker is home to wake it
   const paint = () => {
-    btn.disabled = !streaming && (!host.online || !!ui.busy);
-    btn.replaceChildren(...(streaming ? ["DISCONNECT"] : ui.busy ? [h("span.spin"), "CONNECTING"] : [icon("i-play"), "PLAY"]));
+    btn.disabled = !streaming && ((!host.online && !wake) || !!ui.busy);
+    btn.replaceChildren(...(streaming ? ["DISCONNECT"] : ui.busy ? [h("span.spin"), wake ? "WAKING" : "CONNECTING"]
+      : wake ? [icon("i-play"), "WAKE"] : [icon("i-play"), "PLAY"]));
     const step = streaming ? live.stage : ui.busy ? ui.stage : null;  // what the connection is doing right now
     stage.hidden = !step; stage.lastChild.textContent = step ? step + "…" : "";
     err.hidden = !ui.error; err.lastChild.textContent = ui.error || "";
@@ -212,6 +214,13 @@ function hostCard(host) {
       return loadHosts(true);
     }
     ui.busy = true; ui.error = null; ui.stage = null; paint();
+    if (wake) {
+      ui.stage = "Waking it up (can take a minute)";
+      paint();
+      try { await invoke("wake", { ip: host.ip }); } catch (e) { ui.error = String(e); }
+      ui.busy = false; ui.stage = null;
+      return ui.error ? paint() : loadHosts(true);
+    }
     try {
       const r = await invoke("play", { ip: host.ip, name: host.name, screen: screens.length > 1 ? ui.screen : null });
       if (!r.ok) ui.error = r.error || "Couldn't start the stream.";

@@ -434,6 +434,41 @@ func (a *app) routes() http.Handler {
 		a.disconnect()
 		writeJSON(w, 200, map[string]any{"ok": true})
 	})
+	// one datagram to a tailnet peer and its answer: Solinear Waker (waker/) on UDP 9
+	mux.HandleFunc("POST /udp", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			IP   string
+			Port int
+			Data string
+		}
+		if !decode(w, r, &b) {
+			return
+		}
+		ip, err := netip.ParseAddr(b.IP)
+		if err != nil || b.Port <= 0 || b.Port > 65535 || len(b.Data) > 512 {
+			writeJSON(w, 400, map[string]any{"error": "bad request"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		c, err := a.srv.Dial(ctx, "udp", net.JoinHostPort(ip.String(), strconv.Itoa(b.Port)))
+		if err != nil {
+			writeJSON(w, 502, map[string]any{"error": err.Error()})
+			return
+		}
+		defer c.Close()
+		buf := make([]byte, 512)
+		// resend until it answers: the first packet may go while the WireGuard handshake is still on
+		for try := 0; try < 4; try++ {
+			c.Write([]byte(b.Data))
+			c.SetReadDeadline(time.Now().Add(2 * time.Second))
+			if n, err := c.Read(buf); err == nil {
+				writeJSON(w, 200, map[string]any{"reply": string(buf[:n])})
+				return
+			}
+		}
+		writeJSON(w, 504, map[string]any{"error": "no answer"})
+	})
 	mux.HandleFunc("/peer/{ip}/agent/{path...}", func(w http.ResponseWriter, r *http.Request) {
 		ip, err := netip.ParseAddr(r.PathValue("ip"))
 		if err != nil {
