@@ -10,7 +10,7 @@ $tag = 'android-build'
 
 # every cache and temp file on $Root, none on C:
 $env:GOPATH = "$Root\go"; $env:GOMODCACHE = "$Root\go\mod"; $env:GOCACHE = "$Root\go\cache"; $env:GOBIN = "$Root\go\bin"
-$env:GOTELEMETRY = 'off'; $env:GRADLE_USER_HOME = "$Root\gradle-home"; $env:TEMP = "$Root\tmp"; $env:TMP = $env:TEMP
+$env:GOTELEMETRY = 'off'; $env:GOFLAGS = '-modcacherw'; $env:GRADLE_USER_HOME = "$Root\gradle-home"; $env:TEMP = "$Root\tmp"; $env:TMP = $env:TEMP
 $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"; $env:ANDROID_NDK_HOME = "$env:ANDROID_HOME\ndk\27.1.12297006"
 $env:JAVA_HOME = 'C:\Program Files\Java\jdk-17'; $env:PATH = "$env:USERPROFILE\go-sdk\go\bin;$env:GOBIN;$env:PATH"
 New-Item -ItemType Directory -Force "$Root\tmp", "$Root\aar", "$Root\release" | Out-Null

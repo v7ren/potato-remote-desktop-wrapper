@@ -1,0 +1,88 @@
+From 679836bc85642f51302bc039c115f5e6eda96652 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Mon, 30 Nov 2026 09:31:33 +0800
+Subject: [PATCH] Solinear: keep Solinear's keyboard and the game pad clear of
+ the gesture bar
+
+---
+ .../java/com/solinear/stream/GamePadView.java   | 12 ++++++++++++
+ .../java/com/solinear/stream/KeyBarView.java    |  4 ++++
+ app/src/main/java/com/solinear/ui/Sol.java      | 17 +++++++++++++++++
+ 3 files changed, 33 insertions(+)
+
+diff --git a/app/src/main/java/com/solinear/stream/GamePadView.java b/app/src/main/java/com/solinear/stream/GamePadView.java
+index ed76b201..aee1bc11 100644
+--- a/app/src/main/java/com/solinear/stream/GamePadView.java
++++ b/app/src/main/java/com/solinear/stream/GamePadView.java
+@@ -56,6 +56,18 @@ public class GamePadView extends FrameLayout {
+             listener.close();
+         });
+         addView(x, lp(c, 28, 28, Gravity.BOTTOM | Gravity.END, 70, 140));
++        // keep the stick and buttons clear of the gesture bar
++        setOnApplyWindowInsetsListener((v, in) -> {
++            int[] bars = Sol.barInsets(in);
++            setPadding(bars[0], 0, bars[1], bars[2]);
++            return in;
++        });
++    }
++
++    @Override
++    protected void onAttachedToWindow() {
++        super.onAttachedToWindow();
++        requestApplyInsets();
+     }
+ 
+     /** A control anchored to a corner: dx from the side it hugs, dy from the bottom. */
+diff --git a/app/src/main/java/com/solinear/stream/KeyBarView.java b/app/src/main/java/com/solinear/stream/KeyBarView.java
+index 1a7c4a07..abc0a3e2 100644
+--- a/app/src/main/java/com/solinear/stream/KeyBarView.java
++++ b/app/src/main/java/com/solinear/stream/KeyBarView.java
+@@ -100,6 +100,10 @@ public class KeyBarView extends LinearLayout {
+                     ? insets.getInsets(WindowInsets.Type.ime()).bottom
+                     : insets.getSystemWindowInsetBottom();
+             setTranslationY(-bottom);
++            // our own keys: keep the bottom row and the sides clear of the gesture bar (the IME already is)
++            int[] bars = Sol.barInsets(insets);
++            int pad = dp(3.5f);
++            setPadding(pad + bars[0], pad, pad + bars[1], pad + (bottom > 0 ? 0 : bars[2]));
+             // The phone keyboard went away by itself (its own hide button or Back): nothing left to type on.
+             if (bottom > dp(80)) imeSeen = true;
+             else if (open && !solinear && imeSeen) post(this::close);
+diff --git a/app/src/main/java/com/solinear/ui/Sol.java b/app/src/main/java/com/solinear/ui/Sol.java
+index d918e78b..ec284ba5 100644
+--- a/app/src/main/java/com/solinear/ui/Sol.java
++++ b/app/src/main/java/com/solinear/ui/Sol.java
+@@ -8,6 +8,7 @@ import android.graphics.drawable.StateListDrawable;
+ import android.os.Build;
+ import android.view.Gravity;
+ import android.view.View;
++import android.view.WindowInsets;
+ import android.widget.Button;
+ import android.widget.LinearLayout;
+ import android.widget.TextView;
+@@ -24,6 +25,22 @@ public final class Sol {
+ 
+     private static Typeface mono, monoBold;
+ 
++    /** Left, right and bottom space to keep clear of the navigation / gesture bar, even while it is hidden
++     *  (the stream is immersive, so the swipe area is there but not reported as a visible bar). */
++    public static int[] barInsets(WindowInsets in) {
++        if (Build.VERSION.SDK_INT >= 30) {
++            android.graphics.Insets n = in.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars());
++            android.graphics.Insets g = in.getInsets(WindowInsets.Type.mandatorySystemGestures());
++            return new int[]{Math.max(n.left, g.left), Math.max(n.right, g.right), Math.max(n.bottom, g.bottom)};
++        }
++        if (Build.VERSION.SDK_INT >= 29) {
++            android.graphics.Insets g = in.getMandatorySystemGestureInsets();
++            return new int[]{Math.max(in.getStableInsetLeft(), g.left), Math.max(in.getStableInsetRight(), g.right),
++                    Math.max(in.getStableInsetBottom(), g.bottom)};
++        }
++        return new int[]{in.getStableInsetLeft(), in.getStableInsetRight(), in.getStableInsetBottom()};
++    }
++
+     public static int dp(Context c, float v) {
+         return Math.round(v * c.getResources().getDisplayMetrics().density);
+     }
+-- 
+2.51.1.windows.1
+
