@@ -1,0 +1,118 @@
+From 239d096f5c2690e6edc1f9057b9370e548aaeffa Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Mon, 30 Nov 2026 18:02:12 +0800
+Subject: [PATCH] Solinear: switch screens like the desktop toolbar (skip the
+ current one, live Ctrl+Alt+Shift+F<n> when the size matches, else end the
+ stream, ask the host, wait for its server and reconnect); say so when the
+ host has one screen
+
+---
+ .../java/com/solinear/DevicesActivity.java    |  3 +-
+ .../com/solinear/stream/StreamControls.java   | 61 ++++++++++++++++---
+ 2 files changed, 56 insertions(+), 8 deletions(-)
+
+diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
+index 459246f6..083e4b08 100644
+--- a/app/src/main/java/com/solinear/DevicesActivity.java
++++ b/app/src/main/java/com/solinear/DevicesActivity.java
+@@ -414,7 +414,8 @@ public class DevicesActivity extends Activity {
+                 .generateCertificate(new ByteArrayInputStream(Base64.decode(b64, Base64.NO_WRAP)));
+     }
+ 
+-    private static boolean waitForServer(int seconds) throws InterruptedException {
++    /** True once the host's streaming server answers through the local tunnel (also used after a screen switch). */
++    public static boolean waitForServer(int seconds) throws InterruptedException {
+         for (long end = System.currentTimeMillis() + seconds * 1000L; System.currentTimeMillis() < end; Thread.sleep(500)) {
+             try {
+                 HttpURLConnection c = (HttpURLConnection) new URL("http://[::1]:" + PORT + "/serverinfo").openConnection();
+diff --git a/app/src/main/java/com/solinear/stream/StreamControls.java b/app/src/main/java/com/solinear/stream/StreamControls.java
+index 3cfbccf6..a5756869 100644
+--- a/app/src/main/java/com/solinear/stream/StreamControls.java
++++ b/app/src/main/java/com/solinear/stream/StreamControls.java
+@@ -362,29 +362,76 @@ public class StreamControls {
+                 .setNegativeButton("Cancel", null).show();
+     }
+ 
++    /** The screen being streamed: the last one picked for this host, else its main one. */
++    private String currentScreen(JSONArray a) {
++        String saved = sp.getString("screen_" + hostIp, null);
++        if (saved != null) return saved;
++        for (int i = 0; i < a.length(); i++) {
++            JSONObject s = a.optJSONObject(i);
++            if (s != null && s.optBoolean("primary")) return s.optString("id", "");
++        }
++        return a.length() > 0 ? a.optJSONObject(0).optString("id", "") : "";
++    }
++
+     private void pickScreen() {
+         new Thread(() -> {
+             try {
+                 SolinearNet.Result r = SolinearNet.get().call("GET", "/peer/" + hostIp + "/agent/info", null, 5000);
+                 JSONArray a = r.ok() ? r.json.optJSONArray("screens") : null;
+                 if (a == null || a.length() == 0) { toast("No screens found"); return; }
++                if (a.length() < 2) { toast("This PC has only one screen"); return; }
++                String cur = currentScreen(a);
+                 String[] names = new String[a.length()];
++                int checked = -1;
+                 for (int i = 0; i < names.length; i++) {
+-                    names[i] = a.getJSONObject(i).optString("name", "Screen " + (i + 1));
++                    JSONObject s = a.getJSONObject(i);
++                    names[i] = s.optString("name", "Screen " + (i + 1)) + (s.has("w") ? "  (" + s.optInt("w") + "×" + s.optInt("h") + ")" : "");
++                    if (s.optString("id", "").equals(cur)) checked = i;
+                 }
+-                ui.post(() -> new AlertDialog.Builder(game).setItems(names, (d, i) -> setScreen(a, i)).show());
++                int c = checked;
++                ui.post(() -> new AlertDialog.Builder(game).setTitle("Screen")
++                        .setSingleChoiceItems(names, c, (d, i) -> { d.dismiss(); setScreen(a, i, cur); }).show());
+             } catch (Exception e) { toast("Failed: " + e.getMessage()); }
+         }).start();
+     }
+ 
+-    private void setScreen(JSONArray screens, int i) {
++    /** Like the desktop's toolbar_switch_screen: live when the size matches, else the host restarts on the new screen. */
++    private void setScreen(JSONArray a, int i, String cur) {
++        JSONObject s = a.optJSONObject(i), was = null;
++        for (int j = 0; j < a.length(); j++) if (a.optJSONObject(j).optString("id", "").equals(cur)) was = a.optJSONObject(j);
++        String id = s.optString("id", "");
++        if (!id.isEmpty() && id.equals(cur)) return; // already showing: never restart the stream for nothing
++        // shortcut: older hosts send no ids and can only switch live; their list order is assumed to match F<n>
++        boolean live = id.isEmpty() || (was != null && was.optInt("w") == s.optInt("w") && was.optInt("h") == s.optInt("h"));
++        if (live) {
++            if (i >= 12) { toast("Only the first 12 screens can be switched to"); return; }
++            combo(0xA2, 0xA4, 0xA0, 0x70 + i); // Ctrl+Alt+Shift+F<n>: the host's server switches with no restart
++            if (!id.isEmpty()) sp.edit().putString("screen_" + hostIp, id).apply();
++            return;
++        }
++        Context app = game.getApplicationContext();
++        Intent again = new Intent(game.getIntent()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++        Toast.makeText(app, "Switching screen…", Toast.LENGTH_SHORT).show();
++        game.finish(); // the host's server restarts on a screen change and would drop this stream anyway
+         new Thread(() -> {
++            String err = null;
+             try {
+                 SolinearNet.Result r = SolinearNet.get().call("POST", "/peer/" + hostIp + "/agent/screen",
+-                        new JSONObject().put("id", screens.getJSONObject(i).get("id")), 10000);
+-                if (!r.ok()) { toast("Failed (" + r.code + ")"); return; }
+-                if (r.json.optBoolean("restarted")) ui.post(this::reconnect);
+-            } catch (Exception e) { toast("Failed: " + e.getMessage()); }
++                        new JSONObject().put("id", id), 30000);
++                if (!r.ok()) err = r.json.optString("error", "the host refused (" + r.code + ")");
++                else {
++                    sp.edit().putString("screen_" + hostIp, id).apply();
++                    if (r.json.optBoolean("restarted")) {
++                        Thread.sleep(1000);
++                        if (!com.solinear.DevicesActivity.waitForServer(20)) err = "the host's streaming server did not come back";
++                    }
++                }
++            } catch (Exception e) { err = e.getMessage(); }
++            String msg = err;
++            ui.post(() -> {
++                if (msg != null) Toast.makeText(app, "Screen switch failed: " + msg, Toast.LENGTH_LONG).show();
++                app.startActivity(again); // reconnect either way, so a failed switch doesn't leave you with no stream
++            });
+         }).start();
+     }
+ 
+-- 
+2.51.1.windows.1
+
