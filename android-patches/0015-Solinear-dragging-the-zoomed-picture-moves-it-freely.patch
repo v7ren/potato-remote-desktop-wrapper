@@ -1,0 +1,50 @@
+From 73e0fc2c2778ff364bd36c4cd6bb6ebb1884fede Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Tue, 1 Dec 2026 06:54:20 +0800
+Subject: [PATCH] Solinear: dragging the zoomed picture moves it freely; the
+ pointer is pushed along at the edge instead of pulling the picture back
+
+---
+ .../java/com/solinear/stream/Viewport.java    | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/main/java/com/solinear/stream/Viewport.java b/app/src/main/java/com/solinear/stream/Viewport.java
+index d08c08d7..a2bd1374 100644
+--- a/app/src/main/java/com/solinear/stream/Viewport.java
++++ b/app/src/main/java/com/solinear/stream/Viewport.java
+@@ -197,6 +197,23 @@ public class Viewport {
+         sendPos();
+     }
+ 
++    /**
++     * A drag of the zoomed picture moves only the picture (no follow(), which would pull it back to the pointer);
++     * a pointer that would leave the phone is pushed along at the edge, so the ring mouse stays reachable.
++     */
++    private void keepPointerOnPhone() {
++        float m = MARGIN * dp, s = scale(), ext = ringShown() ? MOUSE * dp : 0;
++        float minX = m + TIP_X * dp, maxX = rw - m + TIP_X * dp - ext;
++        float minY = m + TIP_Y * dp, maxY = rh - m + TIP_Y * dp - ext;
++        double nx = Math.min(Math.max(sx(), minX), Math.max(minX, maxX));
++        double ny = Math.min(Math.max(sy(), minY), Math.max(minY, maxY));
++        if (Math.abs(nx - sx()) < 0.5 && Math.abs(ny - sy()) < 0.5) { place(); return; }
++        cx = Math.min(Math.max((nx - ox) / s, 0), hw - 1);
++        cy = Math.min(Math.max((ny - oy) / s, 0), hh - 1);
++        place();
++        sendPos();
++    }
++
+     private void sendPos() {
+         conn.sendMousePosition((short) Math.round(cx), (short) Math.round(cy), (short) hw, (short) hh);
+     }
+@@ -247,7 +264,7 @@ public class Viewport {
+             // the ring mouse is the pointer: a finger on the picture only pans and pinches, it sends nothing
+             if (a == MotionEvent.ACTION_MOVE && !viewLocked) {
+                 if (n == 2 && d0 > 0) zoomAt(z0 * spread() / d0, c[0], c[1]);
+-                else if (n == 1 && zoom > 1) { ox += dx; oy += dy; layout(); }
++                else if (n == 1 && zoom > 1) { ox += dx; oy += dy; apply(); keepPointerOnPhone(); }
+             }
+             consume = true;
+         } else if (pinching) {
+-- 
+2.51.1.windows.1
+
