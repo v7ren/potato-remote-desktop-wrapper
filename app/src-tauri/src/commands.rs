@@ -131,6 +131,7 @@ impl Hooks for HostHooks {
     // shortcut: a restart drops any other stream running on this host at that moment (rare for one owner)
     fn keys(&self, client_os: &str) -> bool {
         // called before every stream, so a device paired since the last one gets full permissions before it launches
+        apollo::wake_display();
         apollo::grant_all_perms(&self.app.cfg.lock().unwrap().clone());
         let mut cfg = self.app.cfg.lock().unwrap().clone();
         let Ok(true) = apollo::set_keys(&apollo::home(), &mut cfg, client_os, MAC) else { return false };

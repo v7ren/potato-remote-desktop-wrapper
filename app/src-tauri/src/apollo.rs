@@ -45,7 +45,26 @@ fn str_of<'a>(cfg: &'a Cfg, k: &str) -> &'a str {
 const HOT_CORNERS_OFF: &str = "hotcorners-off.sh";
 const HOT_CORNERS_ON: &str = "hotcorners-on.sh";
 /// The Mac's four hot corners, saved in a file next to the scripts while a stream has them off.
-const HOT_CORNERS_SCRIPTS: [(&str, &str); 2] = [
+const STREAM_START: &str = "stream-start.sh";
+const STREAM_END: &str = "stream-end.sh";
+/// The Mac's four hot corners, saved in a file next to the scripts while a stream has them off. And the display:
+/// with it asleep macOS reports no displays and the server can't stream (503), so it stays awake for a stream.
+const HOT_CORNERS_SCRIPTS: [(&str, &str); 4] = [
+    (STREAM_START, r#"#!/bin/sh
+# Solinear: a stream starts (the server's prep command): display on, and kept on until the stream ends
+d="$(dirname "$0")"
+caffeinate -u -t 2
+[ -f "$d/caffeinate.pid" ] && kill "$(cat "$d/caffeinate.pid")" 2>/dev/null
+caffeinate -d >/dev/null 2>&1 &
+echo $! > "$d/caffeinate.pid"
+"#),
+    (STREAM_END, r#"#!/bin/sh
+# Solinear: the stream ended: normal display sleep again, hot corners back
+d="$(dirname "$0")"
+[ -f "$d/caffeinate.pid" ] && kill "$(cat "$d/caffeinate.pid")" 2>/dev/null
+rm -f "$d/caffeinate.pid"
+/bin/sh "$d/hotcorners-on.sh"
+"#),
     (HOT_CORNERS_OFF, r#"#!/bin/sh
 # Solinear: hot corners off while a client controls this Mac in gaming mode
 f="$(dirname "$0")/hotcorners.saved"
@@ -89,7 +108,7 @@ pub fn conf_text(home: &Path, cfg: &Cfg, mac: bool) -> String {
         lines.push("av1_mode = 1".into());
         // hot corners go off with the client's gaming mode (a captured pointer in a corner fires them, run_action);
         // a stream that ends with gaming mode still on puts them back here
-        lines.push(format!(r#"global_prep_cmd = [{{"do":"/usr/bin/true","undo":"/bin/sh \"{}\""}}]"#, h(HOT_CORNERS_ON)));
+        lines.push(format!(r#"global_prep_cmd = [{{"do":"/bin/sh \"{}\"","undo":"/bin/sh \"{}\""}}]"#, h(STREAM_START), h(STREAM_END)));
     }
     let out = str_of(cfg, "output_name");
     if !out.is_empty() {
@@ -184,9 +203,9 @@ pub fn setup(cfg: &mut Cfg) -> io::Result<()> {
         for (name, text) in HOT_CORNERS_SCRIPTS {
             std::fs::write(home.join(name), text)?;
         }
-        if home.join("hotcorners.saved").exists() {
-            // a stream that ended without its undo (the server was stopped mid-stream): corners back now
-            let _ = Command::new("/bin/sh").arg(home.join(HOT_CORNERS_ON)).output();
+        if home.join("hotcorners.saved").exists() || home.join("caffeinate.pid").exists() {
+            // a stream that ended without its undo (the server was stopped mid-stream): display sleep, corners back
+            let _ = Command::new("/bin/sh").arg(home.join(STREAM_END)).output();
         }
     }
     let apps = home.join("apps.json");
@@ -351,6 +370,14 @@ pub fn run_action(name: &str) -> bool {
         _ => return false,
     };
     store::quiet(Command::new(a[0]).args(&a[1..])).spawn().is_ok()
+}
+
+/// Mac: wake the display before a stream (asleep, macOS reports no displays and the server answers 503).
+pub fn wake_display() {
+    if MAC {
+        let _ = Command::new("caffeinate").args(["-u", "-t", "1"]).output();
+        std::thread::sleep(Duration::from_millis(800)); // the display list fills in a moment after
+    }
 }
 
 /// This machine's network-card addresses, for Wake-on-LAN from a waker on its network (waker/).
@@ -615,7 +642,7 @@ mod tests {
         assert!(c.contains(r"output_name = \\.\DISPLAY2") && c.contains("keybindings"));
         assert!(!conf_text(&h, &Cfg::new(), false).contains("output_name"));
         assert!(conf_text(&h, &Cfg::new(), true).contains("hevc_mode = 1")); // Mac hosts: H.264 only
-        assert!(conf_text(&h, &Cfg::new(), true).contains(r#"global_prep_cmd = [{"do":"/usr/bin/true","undo":"/bin/sh \""#)); // hot corners back
+        assert!(conf_text(&h, &Cfg::new(), true).contains(r#"global_prep_cmd = [{"do":"/bin/sh \""#)); // display awake, hot corners back
         assert!(!conf_text(&h, &Cfg::new(), false).contains("global_prep_cmd"));
         assert!(!conf_text(&h, &Cfg::new(), false).contains("hevc_mode"));
     }
