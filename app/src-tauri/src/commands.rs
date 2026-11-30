@@ -793,6 +793,7 @@ impl App {
 
     fn info_of(s: &Session) -> Value {
         json!({"name": s.name, "ip": s.ip, "os": s.os, "screens": s.screens, "current_screen": s.current_screen, "gaming": s.gaming,
+               "rect": moonlight::window_rect(s.child.id()),
                "opts": {"quality": s.opts.quality, "size": size_text(s.opts.size), "fps": s.opts.fps,
                         "hdr": s.opts.hdr, "display_mode": s.opts.display_mode, "reverse_scroll": s.opts.reverse_scroll}})
     }

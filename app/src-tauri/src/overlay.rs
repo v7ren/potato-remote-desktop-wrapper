@@ -66,6 +66,19 @@ fn mac_float(win: &tauri::WebviewWindow) {
     }
 }
 
+/// Where the pill goes (all in physical pixels): moved along with the stream window since `last`, else (first
+/// sight, and outside it) top-centre of it; then kept within it.
+fn keep_inside(pos: (f64, f64), size: (f64, f64), r: [f64; 4], last: Option<[f64; 4]>) -> (f64, f64) {
+    let (mut x, mut y) = pos;
+    let inside = x >= r[0] && y >= r[1] && x + size.0 <= r[0] + r[2] && y + size.1 <= r[1] + r[3];
+    match last {
+        Some(l) => (x, y) = (x + r[0] - l[0], y + r[1] - l[1]),
+        None if !inside => (x, y) = (r[0] + (r[2] - size.0) / 2.0, r[1] + 8.0),
+        None => {}
+    }
+    (x.clamp(r[0], (r[0] + r[2] - size.0).max(r[0])), y.clamp(r[1], (r[1] + r[3] - size.1).max(r[1])))
+}
+
 pub fn run() {
     let Some((port, token)) = std::env::var(ENV).ok().and_then(|v| {
         let (p, t) = v.split_once(':')?;
@@ -110,6 +123,7 @@ pub fn run() {
             let h = app.handle().clone();
             std::thread::spawn(move || {
                 let mut gaming = None;
+                let mut last = None;
                 loop {
                     std::thread::sleep(Duration::from_millis(400));
                     let c = h.state::<Ctl>();
@@ -123,6 +137,19 @@ pub fn run() {
                         gaming = now;
                         let _ = h.emit("gaming-mode", now);
                     }
+                    // the pill lives inside the stream window: follows it when moved, never leaves it
+                    let rect: Option<[f64; 4]> = serde_json::from_value(info["rect"].clone()).ok();
+                    if let (false, Some(r), Some(w)) = (menu_only, rect, h.get_webview_window("toolbar")) {
+                        #[cfg(target_os = "macos")]
+                        let r = { let s = w.scale_factor().unwrap_or(1.0); r.map(|v| v * s) }; // points -> pixels
+                        if let (Ok(p), Ok(sz)) = (w.outer_position(), w.outer_size()) {
+                            let (x, y) = keep_inside((p.x as f64, p.y as f64), (sz.width as f64, sz.height as f64), r, last);
+                            if (x - p.x as f64).abs() >= 1.0 || (y - p.y as f64).abs() >= 1.0 {
+                                let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+                            }
+                        }
+                        last = Some(r);
+                    }
                 }
             });
             Ok(())
@@ -130,4 +157,19 @@ pub fn run() {
         .build(ctx)
         .expect("failed to build the toolbar")
         .run(|_, _| {});
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keep_inside;
+
+    #[test]
+    fn pill_stays_in_the_stream_window() {
+        let r = [1920.0, 0.0, 1280.0, 720.0]; // a window on the second screen
+        assert_eq!(keep_inside((800.0, 8.0), (200.0, 40.0), r, None), (2460.0, 8.0)); // saved spot elsewhere: top-centre
+        assert_eq!(keep_inside((2000.0, 100.0), (200.0, 40.0), r, None), (2000.0, 100.0)); // already inside: stays
+        let moved = [1940.0, 30.0, 1280.0, 720.0];
+        assert_eq!(keep_inside((2000.0, 100.0), (200.0, 40.0), moved, Some(r)), (2020.0, 130.0)); // follows the window
+        assert_eq!(keep_inside((3300.0, 900.0), (200.0, 40.0), r, Some(r)), (3000.0, 680.0)); // dragged out: back in
+    }
 }

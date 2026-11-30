@@ -388,20 +388,12 @@ fn f_index(key: &str) -> Option<usize> {
     (1..=12).contains(&n).then(|| n - 1)
 }
 
-/// Focus the stream window and press MOD+key, as if typed. Moonlight handles X/M/S/Q itself; the host's server
-/// switches the captured screen on F1..F12.
+/// Moonlight's visible window.
 #[cfg(windows)]
-pub fn send_combo(pid: u32, key: &str) -> Result<(), String> {
+fn stream_window(pid: u32) -> Option<windows::Win32::Foundation::HWND> {
     use windows::core::BOOL;
     use windows::Win32::Foundation::{HWND, LPARAM};
-    use windows::Win32::UI::Input::KeyboardAndMouse::*;
     use windows::Win32::UI::WindowsAndMessaging::*;
-
-    let scan = match (key, f_index(key)) {
-        ("x", _) => 0x2D, ("m", _) => 0x32, ("s", _) => 0x1F, ("q", _) => 0x10,
-        (_, Some(n)) => [0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44, 0x57, 0x58][n], // F1..F12
-        _ => return Err("unknown key".into()),
-    };
     unsafe extern "system" fn find(h: HWND, data: LPARAM) -> BOOL {
         let d = &mut *(data.0 as *mut (u32, Option<HWND>));
         let mut owner = 0;
@@ -413,10 +405,96 @@ pub fn send_combo(pid: u32, key: &str) -> Result<(), String> {
         true.into()
     }
     let mut found = (pid, None);
+    unsafe { let _ = EnumWindows(Some(find), LPARAM(&mut found as *mut _ as isize)); }
+    found.1
+}
+
+/// Where the stream shows: [x, y, w, h] on the desktop, in physical pixels on Windows (the client area), in
+/// points on the Mac (the whole window). For the floating toolbar, which stays inside it.
+#[cfg(windows)]
+pub fn window_rect(pid: u32) -> Option<[f64; 4]> {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+    let h = stream_window(pid)?;
+    let (mut r, mut p) = (RECT::default(), POINT::default());
     unsafe {
-        let _ = EnumWindows(Some(find), LPARAM(&mut found as *mut _ as isize));
+        GetClientRect(h, &mut r).ok()?;
+        ClientToScreen(h, &mut p).ok().ok()?;
+    }
+    (r.right > 0 && r.bottom > 0).then(|| [p.x as f64, p.y as f64, r.right as f64, r.bottom as f64])
+}
+
+#[cfg(target_os = "macos")]
+pub fn window_rect(pid: u32) -> Option<[f64; 4]> {
+    use std::ffi::c_void;
+    type Ref = *const c_void;
+    #[repr(C)]
+    struct Rect { x: f64, y: f64, w: f64, h: f64 }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> Ref;
+        fn CGRectMakeWithDictionaryRepresentation(dict: Ref, rect: *mut Rect) -> bool;
+        static kCGWindowOwnerPID: Ref;
+        static kCGWindowLayer: Ref;
+        static kCGWindowBounds: Ref;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFArrayGetCount(a: Ref) -> isize;
+        fn CFArrayGetValueAtIndex(a: Ref, i: isize) -> Ref;
+        fn CFDictionaryGetValue(d: Ref, key: Ref) -> Ref;
+        fn CFNumberGetValue(n: Ref, kind: isize, out: *mut c_void) -> bool;
+        fn CFRelease(r: Ref);
+    }
+    unsafe {
+        let list = CGWindowListCopyWindowInfo(1 | 16, 0); // on screen only, no desktop elements
+        if list.is_null() {
+            return None;
+        }
+        let mut found = None;
+        for i in 0..CFArrayGetCount(list) {
+            let d = CFArrayGetValueAtIndex(list, i);
+            let num = |key: Ref| {
+                let v = CFDictionaryGetValue(d, key);
+                let mut n: i64 = 0;
+                (!v.is_null() && CFNumberGetValue(v, 4 /* SInt64 */, &mut n as *mut i64 as *mut c_void)).then_some(n)
+            };
+            if num(kCGWindowOwnerPID) != Some(pid as i64) || num(kCGWindowLayer) != Some(0) {
+                continue;
+            }
+            let b = CFDictionaryGetValue(d, kCGWindowBounds);
+            let mut r = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+            if !b.is_null() && CGRectMakeWithDictionaryRepresentation(b, &mut r) && r.w > 100.0 {
+                found = Some([r.x, r.y, r.w, r.h]);
+                break;
+            }
+        }
+        CFRelease(list);
+        found
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn window_rect(_pid: u32) -> Option<[f64; 4]> {
+    None
+}
+
+/// Focus the stream window and press MOD+key, as if typed. Moonlight handles X/M/S/Q itself; the host's server
+/// switches the captured screen on F1..F12.
+#[cfg(windows)]
+pub fn send_combo(pid: u32, key: &str) -> Result<(), String> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    let scan = match (key, f_index(key)) {
+        ("x", _) => 0x2D, ("m", _) => 0x32, ("s", _) => 0x1F, ("q", _) => 0x10,
+        (_, Some(n)) => [0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44, 0x57, 0x58][n], // F1..F12
+        _ => return Err("unknown key".into()),
+    };
+    unsafe {
         // no stream window (yet): don't press the combo into whatever app is in front
-        let h = found.1.ok_or("The stream window isn't open.")?;
+        let h = stream_window(pid).ok_or("The stream window isn't open.")?;
         // Windows refuses focus changes from background programs; sharing the front window's input queue lets us
         let front = GetForegroundWindow();
         let was_front = front == h;
