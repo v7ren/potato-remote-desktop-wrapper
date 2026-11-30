@@ -1,0 +1,26 @@
+From b6792621dd419034c2a56fbf2b258b70932a42c0 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Tue, 1 Dec 2026 06:02:08 +0800
+Subject: [PATCH] Solinear: send the PC's name with a wake, for the waker's
+ screen
+
+---
+ app/src/main/java/com/solinear/DevicesActivity.java | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
+index 00229a02..2ccdc0fc 100644
+--- a/app/src/main/java/com/solinear/DevicesActivity.java
++++ b/app/src/main/java/com/solinear/DevicesActivity.java
+@@ -343,7 +343,7 @@ public class DevicesActivity extends Activity {
+             for (int m = 0; m < macs.length(); m++) {
+                 try {
+                     SolinearNet.Result r = net.call("POST", "/udp", new JSONObject().put("ip", pr.optString("ip"))
+-                            .put("port", 9).put("data", "wake " + macs.optString(m)), 25000);
++                            .put("port", 9).put("data", ("wake " + macs.optString(m) + " " + d.name).trim()), 25000);
+                     String reply = r.json.optString("reply");
+                     if (reply.equals("ok") || reply.equals("busy")) sent++;
+                 } catch (Exception ignored) { }
+-- 
+2.51.1.windows.1
+
