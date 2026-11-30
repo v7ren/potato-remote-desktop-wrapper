@@ -1,4 +1,4 @@
-From c81d87906690fb6a41453a15537e43c9da0a3836 Mon Sep 17 00:00:00 2001
+From c0fa360f66b1895ac0e4e49581f78a5e6f96cdce Mon Sep 17 00:00:00 2001
 From: "v7r.envy" <noreply@example.invalid>
 Date: Tue, 1 Dec 2026 05:12:49 +0800
 Subject: [PATCH] Solinear: wake sleeping PCs: remember each PC's network
@@ -6,11 +6,11 @@ Subject: [PATCH] Solinear: wake sleeping PCs: remember each PC's network
  Waker send Wake-on-LAN (waits up to 2 min)
 
 ---
- .../java/com/solinear/DevicesActivity.java    | 85 ++++++++++++++++++-
- 1 file changed, 82 insertions(+), 3 deletions(-)
+ .../java/com/solinear/DevicesActivity.java    | 89 ++++++++++++++++++-
+ 1 file changed, 86 insertions(+), 3 deletions(-)
 
 diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
-index 1eac88fd..8716481b 100644
+index 1eac88fd..b70094d5 100644
 --- a/app/src/main/java/com/solinear/DevicesActivity.java
 +++ b/app/src/main/java/com/solinear/DevicesActivity.java
 @@ -52,8 +52,12 @@ public class DevicesActivity extends Activity {
@@ -71,7 +71,7 @@ index 1eac88fd..8716481b 100644
                      return d;
                  }));
              }
-@@ -262,6 +278,24 @@ public class DevicesActivity extends Activity {
+@@ -262,6 +278,28 @@ public class DevicesActivity extends Activity {
                  } catch (Exception ignored) { }
              }
              pool.shutdown();
@@ -80,10 +80,14 @@ index 1eac88fd..8716481b 100644
 +                JSONObject pr = peers.optJSONObject(i);
 +                if (pr != null && pr.optBoolean("online") && pr.optString("name").startsWith(WAKER)) waker = true;
 +            }
++            // known PCs that don't answer are asleep: Tailscale still calls a PC online for minutes after it sleeps
 +            for (int i = 0; peers != null && i < peers.length(); i++) {
 +                JSONObject pr = peers.optJSONObject(i);
-+                if (pr == null || pr.optBoolean("online")) continue;
-+                JSONObject s = saved(pr.optString("ip"));
++                if (pr == null || pr.optString("name").startsWith(WAKER)) continue;
++                String pip = pr.optString("ip");
++                boolean listed = false;
++                for (Device f : found) listed |= f.ip.equals(pip);
++                JSONObject s = listed ? null : saved(pip);
 +                if (s == null) continue;
 +                Device d = new Device();
 +                d.ip = pr.optString("ip");
@@ -96,7 +100,7 @@ index 1eac88fd..8716481b 100644
          }
          ui.post(() -> {
              signIn.setVisibility(state.equals("NeedsLogin") ? View.VISIBLE : View.GONE);
-@@ -274,6 +308,51 @@ public class DevicesActivity extends Activity {
+@@ -274,6 +312,51 @@ public class DevicesActivity extends Activity {
          });
      }
  
