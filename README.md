@@ -6,6 +6,8 @@
 
 **Game-grade remote desktop for your own devices. Free, open source, and no servers of ours in the way.**
 
+**English** · [繁體中文](README.zh-TW.md)
+
 <img src="docs/images/devices.png" width="760" alt="Solinear's device list: a Windows PC ready to play and a Mac that's asleep with a Wake button">
 
 </div>
