@@ -1,0 +1,48 @@
+From 14593f353f1cea4264258909ddc14a07e31663d2 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Tue, 1 Dec 2026 06:35:20 +0800
+Subject: [PATCH] Solinear: a refresh button on the device list; ask a known PC
+ directly even while Tailscale still calls it offline
+
+---
+ .../main/java/com/solinear/DevicesActivity.java | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
+index 2ccdc0fc..d58b848c 100644
+--- a/app/src/main/java/com/solinear/DevicesActivity.java
++++ b/app/src/main/java/com/solinear/DevicesActivity.java
+@@ -94,6 +94,18 @@ public class DevicesActivity extends Activity {
+         updateButton = Sol.primaryButton(this, "Update");
+         updateButton.setVisibility(View.GONE);
+         top.addView(updateButton);
++        TextView refresh = Sol.text(this, "↻", 22, Sol.TEXT, false);
++        refresh.setGravity(Gravity.CENTER);
++        refresh.setContentDescription("Refresh");
++        refresh.setBackground(Sol.pressable(this, 0, Sol.PRESSED, Sol.LINE));
++        refresh.setOnClickListener(v -> {
++            if (working) return;
++            header.setText("Refreshing...");
++            bg(this::refresh);
++        });
++        LinearLayout.LayoutParams rfl = new LinearLayout.LayoutParams(Sol.dp(this, 44), Sol.dp(this, 44));
++        rfl.leftMargin = Sol.dp(this, 8);
++        top.addView(refresh, rfl);
+         root.addView(top);
+         View rule = new View(this);
+         rule.setBackgroundColor(Sol.LINE);
+@@ -254,7 +266,10 @@ public class DevicesActivity extends Activity {
+             List<Future<Device>> fs = new ArrayList<>();
+             for (int i = 0; peers != null && i < peers.length(); i++) {
+                 JSONObject pr = peers.optJSONObject(i);
+-                if (pr == null || !pr.optBoolean("online")) continue;
++                // a PC seen before is asked even while Tailscale still calls it offline: after a wake, Tailscale
++                // can take a minute or more to notice, but the PC answers within seconds
++                if (pr == null || pr.optString("name").startsWith(WAKER)
++                        || (!pr.optBoolean("online") && saved(pr.optString("ip")) == null)) continue;
+                 fs.add(pool.submit(() -> {
+                     String ip = pr.getString("ip");
+                     SolinearNet.Result ir = net.call("GET", "/peer/" + ip + "/agent/info", null, 3000);
+-- 
+2.51.1.windows.1
+
