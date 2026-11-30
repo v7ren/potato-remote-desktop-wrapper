@@ -1,12 +1,12 @@
 // Loaded only when window.__TAURI__ is missing (opening the pages straight in a browser).
 (() => {
   const listeners = {};
-  let st = { signed_in: false, account: "ren@example.com", device_name: "Ren-MacBook", is_host: false, can_host: true, mac: false, missing: [], error: null, start_at_login: false };
+  let st = { signed_in: false, account: "you@example.com", device_name: "Laptop", is_host: false, can_host: true, mac: false, missing: [], error: null, start_at_login: false };
   let settings = { quality: "auto", display_mode: "borderless", reverse_scroll: false, match_keys: true, ai_control: false, ai_shell: false };
   const hosts = [
-    { name: "Ren-pc", ip: "100.64.0.2", os: "windows", online: true, direct: true, ms: 12, this_device: true, share: 1,
+    { name: "Gaming-PC", ip: "100.64.0.2", os: "windows", online: true, direct: true, ms: 12, this_device: true, share: 1,
       screens: [{ id: "\\\\.\\DISPLAY1", name: "Display 1", w: 2560, h: 1440, primary: true }, { id: "\\\\.\\DISPLAY2", name: "Display 2", w: 1920, h: 1080, primary: false }] },
-    { name: "Studio Mac", ip: "100.64.0.3", os: "mac", online: false, direct: false, ms: null, screens: [{ id: "1", name: "Built-in", w: 3024, h: 1964, primary: true }] },
+    { name: "Studio Mac", ip: "100.64.0.3", os: "mac", online: false, wakeable: true, direct: false, ms: null, screens: [{ id: "1", name: "Built-in", w: 3024, h: 1964, primary: true }] },
   ];
   const q = new URLSearchParams(location.search);
   if (q.has("signedin")) st.signed_in = true;
@@ -31,11 +31,11 @@
   set_ai: ({ control, shell }) => (settings = { ...settings, ai_control: control, ai_shell: control && shell }),
     update_check: () => ({ current: 41, available: q.has("update") ? 42 : null }),
     update_install: () => new Promise(() => {}),
-    session: () => (q.has("live") ? { ip: "100.64.0.2", name: "Ren-pc", screen: 2, screens: 2 } : null),
+    session: () => (q.has("live") ? { ip: "100.64.0.2", name: "Gaming-PC", screen: 2, screens: 2 } : null),
     disconnect: () => ({ ok: true }),
     play: async ({ name }) => { await wait(1500); return name === "Studio Mac" ? { ok: false, error: "Studio Mac isn't reachable." } : { ok: true, error: null }; },
     fwd: ({ name, args }) => (cmds[name] ? cmds[name](args) : null),   // the toolbar process forwards every call
-    toolbar_info: () => ({ name: "Ren-pc", ip: "100.64.0.2", os: new URLSearchParams(location.search).get("os") || "windows", screens: hosts[0].screens, current_screen: "\\\\.\\DISPLAY1",
+    toolbar_info: () => ({ name: "Gaming-PC", ip: "100.64.0.2", os: new URLSearchParams(location.search).get("os") || "windows", screens: hosts[0].screens, current_screen: "\\\\.\\DISPLAY1",
       opts: { quality: "auto", size: null, fps: null, hdr: false, display_mode: "borderless" } }),
   };
   function emit(name, payload) { (listeners[name] || []).forEach(f => f({ event: name, payload })); }
