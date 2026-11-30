@@ -219,6 +219,51 @@ pub struct Server {
     watching: AtomicBool,
 }
 
+/// Windows: the server runs under Solinear's own SYSTEM service (Apollo's sunshinesvc, apollo-patches 0003), so it
+/// can capture and type into the sign-in/PIN screen and UAC prompts; a process of the signed-in user gets "access
+/// denied" there and the stream freezes. Needs admin (Solinear's start-at-login task runs elevated); without it,
+/// a plain child process as before.
+const SERVICE: &str = "SolinearStream";
+
+fn service_mode() -> bool {
+    !MAC && crate::admin::is_admin()
+}
+
+fn sc(args: &[&str]) -> String {
+    store::quiet(Command::new("sc.exe").args(args)).output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+}
+
+fn service_state() -> String {
+    // "STATE : 4 RUNNING": the number is the same in every Windows language
+    let q = sc(&["query", SERVICE]);
+    q.lines().find(|l| l.contains("STATE") && l.contains(':'))
+        .and_then(|l| l.split(':').nth(1)).and_then(|v| v.split_whitespace().next()).unwrap_or("").to_string()
+}
+
+fn service_install() -> io::Result<()> {
+    let svc = store::bin().join("apollo/tools/sunshinesvc.exe");
+    if !svc.exists() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "sunshinesvc.exe missing"));
+    }
+    let bin = format!("\"{}\" \"{}\"", svc.display(), home().join("sunshine.conf").display());
+    // create, or point an existing one at this install (a reinstall elsewhere, a new config path)
+    if service_state().is_empty() {
+        sc(&["create", SERVICE, "binPath=", &bin, "start=", "demand", "DisplayName=", "Solinear streaming server"]);
+    } else {
+        sc(&["config", SERVICE, "binPath=", &bin]);
+    }
+    if service_state().is_empty() { Err(io::Error::other("couldn't register the streaming service")) } else { Ok(()) }
+}
+
+fn service_stop() {
+    sc(&["stop", SERVICE]);
+    for _ in 0..60 { // its ports must be free before it starts again
+        if matches!(service_state().as_str(), "1" | "") { return; }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
 impl Server {
     fn spawn() -> io::Result<Child> {
         let conf = home().join("sunshine.conf");
@@ -229,6 +274,11 @@ impl Server {
 
     /// Starts it, and from then on starts it again whenever it exits (until `stop`).
     pub fn start(self: &Arc<Self>) -> io::Result<()> {
+        if service_mode() {
+            service_install()?;
+            sc(&["start", SERVICE]); // the service starts the server again whenever it exits
+            return Ok(());
+        }
         *self.child.lock().unwrap() = Some(Self::spawn()?);
         if !self.watching.swap(true, Ordering::SeqCst) {
             let me = self.clone();
@@ -245,6 +295,12 @@ impl Server {
 
     /// Its ports must be free before the new one starts, so wait for the old one to be gone.
     pub fn restart(&self) -> io::Result<()> {
+        if service_mode() {
+            service_stop();
+            service_install()?;
+            sc(&["start", SERVICE]);
+            return Ok(());
+        }
         let mut g = self.child.lock().unwrap();
         if let Some(mut c) = g.take() {
             let _ = c.kill();
@@ -255,8 +311,19 @@ impl Server {
     }
 
     pub fn stop(&self) {
+        if service_mode() {
+            service_stop();
+        }
         if let Some(mut c) = self.child.lock().unwrap().take() {
             let _ = c.kill();
+        }
+    }
+
+    /// Hosting turned off: stop it and unregister the service too (nothing left behind).
+    pub fn remove(&self) {
+        self.stop();
+        if service_mode() && !service_state().is_empty() {
+            sc(&["delete", SERVICE]);
         }
     }
 }

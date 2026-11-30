@@ -513,7 +513,7 @@ impl App {
         } else {
             let _ = self.net.host(false, "", "", "");
             *self.agent.lock().unwrap() = None;
-            self.server.stop();
+            self.server.remove();
             self.save_cfg(|c| {
                 c.insert("host".into(), false.into());
             });
