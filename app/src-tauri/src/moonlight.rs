@@ -35,9 +35,10 @@ fn patched() -> bool {
 }
 
 /// Portable mode keeps its settings in the cwd: our own folder, so pairings and learned addresses aren't shared
-/// with any other Moonlight (including the old Solinear's copy).
+/// with any other Moonlight (including the old Solinear's copy). On the Mac too: a shared Moonlight had learned
+/// [::1] as the Mac's own address, so pairing through our forwarder paired the Mac with itself.
 fn cwd() -> Option<PathBuf> {
-    (!MAC).then(|| store::data_dir().join("moonlight"))
+    patched().then(|| store::data_dir().join("moonlight"))
 }
 
 /// Moonlight tries every address it knows for a host and streams over whichever answers first, which may skip
@@ -347,7 +348,7 @@ pub fn stream(addr: &str, o: &Opts, direct: bool, on_line: OnLine) -> std::io::R
 
 /// True once the stream started by now (`since`) shows video, per Moonlight's log in our folder.
 pub fn wait_until_streaming(since: std::time::SystemTime, timeout: Duration) -> bool {
-    let Some(dir) = cwd() else {
+    let Some(dir) = cwd().filter(|_| !MAC) else {
         std::thread::sleep(Duration::from_secs(8)); // shortcut: Mac's Moonlight logs elsewhere; a fixed wait for now
         return true;
     };
