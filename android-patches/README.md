@@ -29,7 +29,10 @@ The approved mock is `spec/stream-controls-mock.html` (open it in a browser; it 
   host's last pixel with the mouse still on screen. Pinch zooms 1×–4×; zoomed, the view follows the mouse.
 - With the mouse shrunk or off, or in Touch mode: Moonlight's touch gestures (tap = click there, drag = pointer
   follows, 2-finger tap = right click, 2-finger swipe = scroll, 3-finger tap = keyboard) plus pinch = zoom.
-- **Keyboard** (`KeyBarView`, the only floating button): the phone's keyboard (any language, sent as text) with
+- **Menu button** (•••, just above the keyboard button) and the phone's Back gesture open the menu, so it is reachable
+  with the mouse shrunk or off. Back first closes an open menu, keyboard or game pad; a real mouse's right-click
+  (which Android also reports as Back) stays a right-click.
+- **Keyboard** (`KeyBarView`): the phone's keyboard (any language, sent as text) with
   Solinear's bar on top (Custom, Shortcut, Ctrl, Shift, Alt, Win, •••, ✕). Any bar key swaps in Solinear's own
   keyboard (real key down/up, multi-touch); a tapped Ctrl/Shift/Alt/Win stays held until tapped again or ✕; with
   nothing held (and not on •••) the phone keyboard comes back. ••• = F-keys, Esc/Tab/PrtScr/ScrLk/Pause, arrows,
