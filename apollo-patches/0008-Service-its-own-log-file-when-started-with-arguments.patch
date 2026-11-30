@@ -1,0 +1,28 @@
+From 3dd307c865a1ab910da19748fc6947ea28b0b025 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Tue, 1 Dec 2026 06:13:44 +0800
+Subject: [PATCH] Service: its own log file when started with arguments, so it
+ runs next to an installed Sunshine/Apollo service
+
+---
+ tools/sunshinesvc.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/tools/sunshinesvc.cpp b/tools/sunshinesvc.cpp
+index 328e191..579bfd3 100644
+--- a/tools/sunshinesvc.cpp
++++ b/tools/sunshinesvc.cpp
+@@ -140,7 +140,9 @@ HANDLE OpenLogFileHandle() {
+ 
+   // Create sunshine.log in the Temp folder (usually %SYSTEMROOT%\Temp)
+   GetTempPathW(_countof(log_file_name), log_file_name);
+-  wcscat_s(log_file_name, L"sunshine.log");
++  // Solinear: a service started with its own arguments (0003) is a second server next to an installed Sunshine or
++  // Apollo service; sharing their sunshine.log fails to open ("used by another process") and the service stops
++  wcscat_s(log_file_name, sunshine_command_line == L"Sunshine.exe" ? L"sunshine.log" : L"solinear-sunshine.log");
+ 
+   // The file handle must be inheritable for our child process to use it
+   SECURITY_ATTRIBUTES security_attributes = {sizeof(security_attributes), NULL, TRUE};
+-- 
+2.51.1.windows.1
+
