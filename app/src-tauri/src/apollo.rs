@@ -42,6 +42,29 @@ fn str_of<'a>(cfg: &'a Cfg, k: &str) -> &'a str {
     cfg.get(k).and_then(Value::as_str).unwrap_or("")
 }
 
+const HOT_CORNERS_OFF: &str = "hotcorners-off.sh";
+const HOT_CORNERS_ON: &str = "hotcorners-on.sh";
+/// The Mac's four hot corners, saved in a file next to the scripts while a stream has them off.
+const HOT_CORNERS_SCRIPTS: [(&str, &str); 2] = [
+    (HOT_CORNERS_OFF, r#"#!/bin/sh
+# Solinear: hot corners off while this Mac is being controlled (the streaming server runs this as a stream starts)
+f="$(dirname "$0")/hotcorners.saved"
+if [ ! -f "$f" ]; then
+  for c in tl tr bl br; do echo "$c $(defaults read com.apple.dock wvous-$c-corner 2>/dev/null || echo 1)"; done > "$f"
+fi
+for c in tl tr bl br; do defaults write com.apple.dock wvous-$c-corner -int 1; done
+killall Dock
+"#),
+    (HOT_CORNERS_ON, r#"#!/bin/sh
+# Solinear: the hot corners as they were before the stream
+f="$(dirname "$0")/hotcorners.saved"
+[ -f "$f" ] || exit 0
+while read c v; do defaults write com.apple.dock wvous-$c-corner -int "$v"; done < "$f"
+rm -f "$f"
+killall Dock
+"#),
+];
+
 pub fn conf_text(home: &Path, cfg: &Cfg, mac: bool) -> String {
     let h = |f: &str| home.join(f).display().to_string();
     let mut lines = vec![
@@ -64,6 +87,9 @@ pub fn conf_text(home: &Path, cfg: &Cfg, mac: bool) -> String {
         // with only changing parts drawn. Offer H.264 only, which it does properly (every client, phones too).
         lines.push("hevc_mode = 1".into());
         lines.push("av1_mode = 1".into());
+        // hot corners off while someone controls this Mac (a pointer in a corner fires them); put back after
+        lines.push(format!(r#"global_prep_cmd = [{{"do":"/bin/sh \"{}\"","undo":"/bin/sh \"{}\""}}]"#,
+                           h(HOT_CORNERS_OFF), h(HOT_CORNERS_ON)));
     }
     let out = str_of(cfg, "output_name");
     if !out.is_empty() {
@@ -154,6 +180,15 @@ pub fn pin_server_id(home: &Path, cfg: &mut Cfg) -> io::Result<()> {
 pub fn setup(cfg: &mut Cfg) -> io::Result<()> {
     let home = home();
     write_conf(&home, cfg, MAC)?;
+    if MAC {
+        for (name, text) in HOT_CORNERS_SCRIPTS {
+            std::fs::write(home.join(name), text)?;
+        }
+        if home.join("hotcorners.saved").exists() {
+            // a stream that ended without its undo (the server was stopped mid-stream): corners back now
+            let _ = Command::new("/bin/sh").arg(home.join(HOT_CORNERS_ON)).output();
+        }
+    }
     let apps = home.join("apps.json");
     if !apps.exists() {
         std::fs::write(&apps, json!({"env": {}, "apps": [{"name": "Desktop", "image-path": "desktop.png"}]}).to_string())?;
@@ -482,6 +517,8 @@ mod tests {
         assert!(c.contains(r"output_name = \\.\DISPLAY2") && c.contains("keybindings"));
         assert!(!conf_text(&h, &Cfg::new(), false).contains("output_name"));
         assert!(conf_text(&h, &Cfg::new(), true).contains("hevc_mode = 1")); // Mac hosts: H.264 only
+        assert!(conf_text(&h, &Cfg::new(), true).contains(r#"global_prep_cmd = [{"do":"/bin/sh \""#)); // hot corners
+        assert!(!conf_text(&h, &Cfg::new(), false).contains("global_prep_cmd"));
         assert!(!conf_text(&h, &Cfg::new(), false).contains("hevc_mode"));
     }
 
