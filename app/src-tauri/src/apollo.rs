@@ -47,7 +47,7 @@ const HOT_CORNERS_ON: &str = "hotcorners-on.sh";
 /// The Mac's four hot corners, saved in a file next to the scripts while a stream has them off.
 const HOT_CORNERS_SCRIPTS: [(&str, &str); 2] = [
     (HOT_CORNERS_OFF, r#"#!/bin/sh
-# Solinear: hot corners off while this Mac is being controlled (the streaming server runs this as a stream starts)
+# Solinear: hot corners off while a client controls this Mac in gaming mode
 f="$(dirname "$0")/hotcorners.saved"
 if [ ! -f "$f" ]; then
   for c in tl tr bl br; do echo "$c $(defaults read com.apple.dock wvous-$c-corner 2>/dev/null || echo 1)"; done > "$f"
@@ -87,9 +87,9 @@ pub fn conf_text(home: &Path, cfg: &Cfg, mac: bool) -> String {
         // with only changing parts drawn. Offer H.264 only, which it does properly (every client, phones too).
         lines.push("hevc_mode = 1".into());
         lines.push("av1_mode = 1".into());
-        // hot corners off while someone controls this Mac (a pointer in a corner fires them); put back after
-        lines.push(format!(r#"global_prep_cmd = [{{"do":"/bin/sh \"{}\"","undo":"/bin/sh \"{}\""}}]"#,
-                           h(HOT_CORNERS_OFF), h(HOT_CORNERS_ON)));
+        // hot corners go off with the client's gaming mode (a captured pointer in a corner fires them, run_action);
+        // a stream that ends with gaming mode still on puts them back here
+        lines.push(format!(r#"global_prep_cmd = [{{"do":"/usr/bin/true","undo":"/bin/sh \"{}\""}}]"#, h(HOT_CORNERS_ON)));
     }
     let out = str_of(cfg, "output_name");
     if !out.is_empty() {
@@ -263,6 +263,9 @@ impl Server {
 
 /// Host actions the toolbar can trigger. Fixed commands only; the client just names one (see agent::ACTIONS).
 pub fn run_action(name: &str) -> bool {
+    if MAC && (name == "hotcorners-off" || name == "hotcorners-on") {
+        return store::quiet(Command::new("/bin/sh").arg(home().join(format!("{name}.sh")))).spawn().is_ok();
+    }
     let a: &[&str] = match (MAC, name) {
         (false, "lock") => &["rundll32.exe", "user32.dll,LockWorkStation"],
         (false, "signout") => &["shutdown", "/l"],
@@ -517,7 +520,7 @@ mod tests {
         assert!(c.contains(r"output_name = \\.\DISPLAY2") && c.contains("keybindings"));
         assert!(!conf_text(&h, &Cfg::new(), false).contains("output_name"));
         assert!(conf_text(&h, &Cfg::new(), true).contains("hevc_mode = 1")); // Mac hosts: H.264 only
-        assert!(conf_text(&h, &Cfg::new(), true).contains(r#"global_prep_cmd = [{"do":"/bin/sh \""#)); // hot corners
+        assert!(conf_text(&h, &Cfg::new(), true).contains(r#"global_prep_cmd = [{"do":"/usr/bin/true","undo":"/bin/sh \""#)); // hot corners back
         assert!(!conf_text(&h, &Cfg::new(), false).contains("global_prep_cmd"));
         assert!(!conf_text(&h, &Cfg::new(), false).contains("hevc_mode"));
     }

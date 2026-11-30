@@ -304,7 +304,12 @@ impl App {
             return self.emit("session-changed", ());
         }
         if let Some(on) = line.strip_prefix("game ").or_else(|| line.strip_prefix("toolbar game ")) {
-            s.gaming = on == "on"; // the floating toolbar picks it up from toolbar_info
+            let was = std::mem::replace(&mut s.gaming, on == "on"); // the floating toolbar picks it up from toolbar_info
+            if s.os == "mac" && was != s.gaming {
+                // a captured pointer in a corner fires the Mac's hot corners: off for gaming mode only
+                let (app, ip, act) = (self.clone(), s.ip.clone(), if s.gaming { "hotcorners-off" } else { "hotcorners-on" });
+                std::thread::spawn(move || { let _ = moonlight::agent_post(&*app.net, &ip, "/action", json!({"action": act})); });
+            }
             return;
         }
         // Windows: the floating toolbar window (draggable, see-through). Mac: Moonlight's in-stream one, as nothing

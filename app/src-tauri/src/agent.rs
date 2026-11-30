@@ -47,7 +47,7 @@ pub fn body_cap(path: &str) -> usize {
     if path == "/file/put" || path == "/clip/set" { crate::files::MAX_UPLOAD_BODY } else { MAX_BODY }
 }
 
-pub const ACTIONS: [&str; 7] = ["lock", "signout", "restart", "shutdown", "explorer", "taskmgr", "control"];
+pub const ACTIONS: [&str; 9] = ["lock", "signout", "restart", "shutdown", "explorer", "taskmgr", "control", "hotcorners-off", "hotcorners-on"];
 
 pub struct Agent {
     pub owner: String,
