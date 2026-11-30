@@ -449,7 +449,7 @@ func (a *app) routes() http.Handler {
 			writeJSON(w, 400, map[string]any{"error": "bad request"})
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 		defer cancel()
 		c, err := a.srv.Dial(ctx, "udp", net.JoinHostPort(ip.String(), strconv.Itoa(b.Port)))
 		if err != nil {
@@ -459,9 +459,10 @@ func (a *app) routes() http.Handler {
 		defer c.Close()
 		buf := make([]byte, 512)
 		// resend until it answers: the first packet may go while the WireGuard handshake is still on
-		for try := 0; try < 4; try++ {
+		// up to ~18 s: a relayed path to a microcontroller can take seconds per round trip
+		for try := 0; try < 6; try++ {
 			c.Write([]byte(b.Data))
-			c.SetReadDeadline(time.Now().Add(2 * time.Second))
+			c.SetReadDeadline(time.Now().Add(3 * time.Second))
 			if n, err := c.Read(buf); err == nil {
 				writeJSON(w, 200, map[string]any{"reply": string(buf[:n])})
 				return

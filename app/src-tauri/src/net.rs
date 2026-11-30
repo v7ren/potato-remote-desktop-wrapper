@@ -218,8 +218,11 @@ impl Net for Helper {
         let _ = self.ok("POST", "/disconnect", Some(json!({})));
     }
     fn udp(&self, ip: &str, port: u16, data: &str) -> Result<String, String> {
-        let v = self.ok("POST", "/udp", Some(json!({"ip": ip, "port": port, "data": data})))?;
-        v["reply"].as_str().map(String::from).ok_or("no answer".into())
+        // the helper retries for up to ~18 s (a relayed path to a microcontroller is slow)
+        match self.call("POST", "/udp", Some(json!({"ip": ip, "port": port, "data": data})), Duration::from_secs(30))? {
+            (200, v) => v["reply"].as_str().map(String::from).ok_or("no answer".into()),
+            (_, v) => Err(v["error"].as_str().unwrap_or("no answer").into()),
+        }
     }
     fn stop(&self) {
         if let Some((mut child, mut stdin)) = self.proc.lock().unwrap().take() {

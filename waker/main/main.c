@@ -104,7 +104,10 @@ static void on_udp(microlink_udp_socket_t *sock, uint32_t src_ip, uint16_t src_p
         reply = "solinear-waker 1";
         screen_event("ping %s", from);
     } else if (strcmp(msg, "log") == 0) {
-        reply = screen_log(log, sizeof(log)) ? log : "(no events)";
+        int64_t s = esp_timer_get_time() / 1000000;
+        int n = snprintf(log, sizeof(log), "up %dh%02dm\n", (int)(s / 3600), (int)(s / 60 % 60));
+        screen_log(log + n, sizeof(log) - n);
+        reply = log;
     } else if (strncmp(msg, "wake ", 5) == 0 && parse_mac(msg + 5, mac)) {
         int64_t now = esp_timer_get_time();
         if (now - last_wake_us < 1000000) {
@@ -115,6 +118,7 @@ static void on_udp(microlink_udp_socket_t *sock, uint32_t src_ip, uint16_t src_p
             screen_event("wake %02X%02X%02X%02X%02X%02X %s", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], reply);
         }
     }
+    if (strcmp(reply, "bad") == 0) screen_event("bad request %s", from);
     microlink_udp_send(sock, src_ip, src_port, reply, strlen(reply));
 }
 
