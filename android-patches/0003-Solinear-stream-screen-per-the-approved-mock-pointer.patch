@@ -1,0 +1,2838 @@
+From d489e235988222fda3a3f1fede84e7c576cba3da Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Mon, 30 Nov 2026 09:16:11 +0800
+Subject: [PATCH 3/3] Solinear: stream screen per the approved mock (pointer
+ fixed to the ring mouse, edge slide, pinch zoom, rotation, docked mouse
+ circle, Solinear keyboard with held modifiers, game pad, full menu)
+
+---
+ app/src/main/java/com/limelight/Game.java     |  50 +-
+ .../binding/audio/AndroidAudioRenderer.java   |   4 +
+ .../com/solinear/stream/DemoConnection.java   | 128 ++++
+ .../java/com/solinear/stream/GamePadView.java | 220 +++++++
+ .../java/com/solinear/stream/HostFiles.java   |  72 +++
+ .../java/com/solinear/stream/KeyBarView.java  | 589 ++++++++++++------
+ .../java/com/solinear/stream/ModLatch.java    |  80 +++
+ .../java/com/solinear/stream/Screenshot.java  |  68 ++
+ .../com/solinear/stream/StreamControls.java   | 331 +++++++---
+ .../java/com/solinear/stream/Viewport.java    | 288 +++++++++
+ .../com/solinear/stream/VirtualMouseView.java | 493 +++++++++------
+ 11 files changed, 1854 insertions(+), 469 deletions(-)
+ create mode 100644 app/src/main/java/com/solinear/stream/DemoConnection.java
+ create mode 100644 app/src/main/java/com/solinear/stream/GamePadView.java
+ create mode 100644 app/src/main/java/com/solinear/stream/HostFiles.java
+ create mode 100644 app/src/main/java/com/solinear/stream/ModLatch.java
+ create mode 100644 app/src/main/java/com/solinear/stream/Screenshot.java
+ create mode 100644 app/src/main/java/com/solinear/stream/Viewport.java
+
+diff --git a/app/src/main/java/com/limelight/Game.java b/app/src/main/java/com/limelight/Game.java
+index 23001b53..87f2ca90 100644
+--- a/app/src/main/java/com/limelight/Game.java
++++ b/app/src/main/java/com/limelight/Game.java
+@@ -483,10 +483,19 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+                 .build();
+ 
+         // Initialize the connection
+-        conn = new NvConnection(getApplicationContext(),
+-                new ComputerDetails.AddressTuple(host, port),
+-                httpsPort, uniqueId, config,
+-                PlatformBinding.getCryptoProvider(this), serverCert);
++        if (BuildConfig.DEBUG && getIntent().getBooleanExtra("SolinearDemo", false)) {
++            // Solinear: debug UI demo, input is logged and a fake desktop is drawn instead of streaming
++            conn = new com.solinear.stream.DemoConnection(getApplicationContext(),
++                    new ComputerDetails.AddressTuple(host, port),
++                    httpsPort, uniqueId, config,
++                    PlatformBinding.getCryptoProvider(this), serverCert, streamView);
++        }
++        else {
++            conn = new NvConnection(getApplicationContext(),
++                    new ComputerDetails.AddressTuple(host, port),
++                    httpsPort, uniqueId, config,
++                    PlatformBinding.getCryptoProvider(this), serverCert);
++        }
+         controllerHandler = new ControllerHandler(this, conn, this, prefConfig);
+         keyboardTranslator = new KeyboardTranslator();
+ 
+@@ -533,6 +542,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+     }
+ 
+     private void setPreferredOrientationForCurrentDisplay() {
++        if (getIntent().getStringExtra("SolinearIp") != null) {
++            // Solinear: the screen follows the phone (or the menu's rotation lock)
++            setRequestedOrientation(com.solinear.stream.Viewport.orientationFor(this));
++            return;
++        }
+         Display display = getWindowManager().getDefaultDisplay();
+ 
+         // For semi-square displays, we use more complex logic to determine which orientation to use (if any)
+@@ -1508,6 +1522,27 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+         }
+     }
+ 
++    // Solinear: used by com.solinear.stream.Viewport
++    public StreamView getStreamView() { return streamView; }
++    public int getStreamWidth() { return BuildConfig.DEBUG && getIntent().getBooleanExtra("SolinearDemo", false) ? 1920 : prefConfig.width; }
++    public int getStreamHeight() { return BuildConfig.DEBUG && getIntent().getBooleanExtra("SolinearDemo", false) ? 1080 : prefConfig.height; }
++    public void cancelTouches() {
++        for (TouchContext c : touchContextMap) c.cancelTouch();
++    }
++
++    // Solinear: the menu's stream stats switch (Moonlight's performance overlay, live)
++    public void setPerfOverlay(boolean on) {
++        prefConfig.enablePerfOverlay = on;
++        performanceOverlayView.setVisibility(on ? View.VISIBLE : View.GONE);
++    }
++
++    // Solinear: the menu's Send files picker returns here
++    @Override
++    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
++        super.onActivityResult(requestCode, resultCode, data);
++        if (solinearControls != null) solinearControls.onActivityResult(requestCode, resultCode, data);
++    }
++
+     // Solinear: switch between Cursor (trackpad) and Touch (absolute) control.
+     public void setTouchTrackpad(boolean trackpad) {
+         prefConfig.touchscreenTrackpad = trackpad;
+@@ -2079,7 +2114,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+                         // All fingers up
+                         if (event.getEventTime() - threeFingerDownTime < THREE_FINGER_TAP_THRESHOLD) {
+                             // This is a 3 finger tap to bring up the keyboard
+-                            toggleKeyboard();
++                            if (solinearControls != null) solinearControls.threeFingerTap(); else toggleKeyboard();
+                             return true;
+                         }
+                     }
+@@ -2223,6 +2258,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
+             view.requestUnbufferedDispatch(event);
+         }
+ 
++        if (solinearControls != null && view != streamView && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER &&
++                solinearControls.onTouch(event)) {
++            return true;
++        }
++
+         return handleMotionEvent(view, event);
+     }
+ 
+diff --git a/app/src/main/java/com/limelight/binding/audio/AndroidAudioRenderer.java b/app/src/main/java/com/limelight/binding/audio/AndroidAudioRenderer.java
+index dc25cc89..b5dc0478 100644
+--- a/app/src/main/java/com/limelight/binding/audio/AndroidAudioRenderer.java
++++ b/app/src/main/java/com/limelight/binding/audio/AndroidAudioRenderer.java
+@@ -14,6 +14,9 @@ import com.limelight.nvstream.av.audio.AudioRenderer;
+ import com.limelight.nvstream.jni.MoonBridge;
+ 
+ public class AndroidAudioRenderer implements AudioRenderer {
++    // Solinear: the stream menu's Sound on/off. Silence keeps the track's timing, unlike skipping writes.
++    public static volatile boolean muted;
++
+ 
+     private final Context context;
+     private final boolean enableAudioFx;
+@@ -192,6 +195,7 @@ public class AndroidAudioRenderer implements AudioRenderer {
+             // This will block until the write is completed. That can cause a backlog
+             // of pending audio data, so we do the above check to be able to bound
+             // latency at 40 ms in that situation.
++            if (muted) java.util.Arrays.fill(audioData, (short) 0);
+             track.write(audioData, 0, audioData.length);
+         }
+         else {
+diff --git a/app/src/main/java/com/solinear/stream/DemoConnection.java b/app/src/main/java/com/solinear/stream/DemoConnection.java
+new file mode 100644
+index 00000000..f276d88f
+--- /dev/null
++++ b/app/src/main/java/com/solinear/stream/DemoConnection.java
+@@ -0,0 +1,128 @@
++package com.solinear.stream;
++
++import android.content.Context;
++import android.util.Log;
++import android.view.SurfaceHolder;
++import android.view.SurfaceView;
++import android.graphics.Canvas;
++import android.graphics.LinearGradient;
++import android.graphics.Paint;
++import android.graphics.Path;
++import android.graphics.RectF;
++import android.graphics.Shader;
++
++import com.limelight.nvstream.NvConnection;
++import com.limelight.nvstream.StreamConfiguration;
++import com.limelight.nvstream.http.ComputerDetails;
++import com.limelight.nvstream.http.LimelightCryptoProvider;
++
++import java.security.cert.X509Certificate;
++
++/**
++ * Debug builds only (Game's SolinearDemo): stands in for the unconnected NvConnection, logs every input send as
++ * "SolinearInput" and draws a fake 1920x1080 host desktop on the stream surface with the host cursor on it.
++ */
++public class DemoConnection extends NvConnection implements SurfaceHolder.Callback {
++    public static final int W = 1920, H = 1080;
++    private static final String TAG = "SolinearInput";
++
++    private final SurfaceHolder holder;
++    private float curX = W / 2f, curY = H / 2f;
++    private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
++
++    public DemoConnection(Context ctx, ComputerDetails.AddressTuple host, int httpsPort, String id, StreamConfiguration cfg,
++                          LimelightCryptoProvider crypto, X509Certificate cert, SurfaceView surface) {
++        super(ctx, host, httpsPort, id, cfg, crypto, cert);
++        holder = surface.getHolder();
++        holder.addCallback(this);
++    }
++
++    @Override public void sendMouseMove(short dx, short dy) { Log.i(TAG, "move rel " + dx + "," + dy); }
++
++    @Override public void sendMousePosition(short x, short y, short rw, short rh) {
++        curX = x * (float) W / rw;
++        curY = y * (float) H / rh;
++        Log.i(TAG, "position " + x + "," + y + " of " + rw + "x" + rh + " -> host " + Math.round(curX) + "," + Math.round(curY));
++        draw();
++    }
++
++    @Override public void sendMouseMoveAsMousePosition(short dx, short dy, short rw, short rh) { Log.i(TAG, "move abs-rel " + dx + "," + dy); }
++    @Override public void sendMouseButtonDown(byte b) { Log.i(TAG, "button " + b + " down"); }
++    @Override public void sendMouseButtonUp(byte b) { Log.i(TAG, "button " + b + " up"); }
++    @Override public void sendMouseHighResScroll(short n) { Log.i(TAG, "scroll " + n); }
++    @Override public void sendMouseHighResHScroll(short n) { Log.i(TAG, "hscroll " + n); }
++    @Override public void sendMouseScroll(byte n) { Log.i(TAG, "scroll clicks " + n); }
++    @Override public void sendKeyboardInput(short k, byte dir, byte mod, byte flags) { Log.i(TAG, "key " + k + " dir " + dir); }
++    @Override public void sendUtf8Text(String s) { Log.i(TAG, "text " + s.length() + " chars"); }
++
++    @Override public void surfaceCreated(SurfaceHolder h) { draw(); }
++    @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int hh) { draw(); }
++    @Override public void surfaceDestroyed(SurfaceHolder h) { }
++
++    private void draw() {
++        Canvas c = holder.getSurface().isValid() ? holder.lockCanvas() : null;
++        if (c == null) return;
++        try {
++            c.scale(c.getWidth() / (float) W, c.getHeight() / (float) H);
++            p.setStyle(Paint.Style.FILL);
++            p.setShader(new LinearGradient(0, 0, W, H, 0xFF1D2B3A, 0xFF2B1D33, Shader.TileMode.CLAMP));
++            c.drawRect(0, 0, W, H, p);
++            p.setShader(null);
++            p.setStrokeWidth(1);
++            p.setTextSize(22);
++            for (int x = 0; x <= W; x += 160) {
++                p.setColor(0x33FFFFFF);
++                c.drawLine(x, 0, x, H, p);
++                p.setColor(0xAAFFFFFF);
++                c.drawText(String.valueOf(x), x + 4, 24, p);
++            }
++            for (int y = 0; y <= H; y += 120) {
++                p.setColor(0x33FFFFFF);
++                c.drawLine(0, y, W, y, p);
++                p.setColor(0xAAFFFFFF);
++                c.drawText(String.valueOf(y), 4, y + 22, p);
++            }
++            window(c, 260, 90, 900, 620, "notes.txt - Editor");
++            window(c, 1080, 300, 760, 560, "Downloads");
++            p.setColor(0xFF0E0E12);
++            c.drawRect(0, H - 64, W, H, p);
++            p.setColor(0xFF2C2C36);
++            for (int i = 0; i < 6; i++) c.drawRoundRect(new RectF(800 + i * 62, H - 52, 840 + i * 62, H - 12), 10, 10, p);
++            p.setColor(0xFFFFFF66);
++            p.setTextSize(30);
++            c.drawText("1919,1079", W - 170, H - 76, p);
++            c.drawCircle(W - 4, H - 4, 8, p);
++            // host cursor: tip at the last position sent
++            Path a = new Path();
++            a.moveTo(curX, curY);
++            a.lineTo(curX, curY + 40);
++            a.lineTo(curX + 10, curY + 31);
++            a.lineTo(curX + 18, curY + 49);
++            a.lineTo(curX + 25, curY + 46);
++            a.lineTo(curX + 17, curY + 28);
++            a.lineTo(curX + 30, curY + 28);
++            a.close();
++            p.setColor(0xFFFFFFFF);
++            c.drawPath(a, p);
++            p.setStyle(Paint.Style.STROKE);
++            p.setStrokeWidth(3);
++            p.setColor(0xFF000000);
++            c.drawPath(a, p);
++        } finally {
++            holder.unlockCanvasAndPost(c);
++        }
++    }
++
++    private void window(Canvas c, float x, float y, float w, float h, String title) {
++        p.setStyle(Paint.Style.FILL);
++        p.setColor(0xFF1C1C22);
++        c.drawRoundRect(new RectF(x, y, x + w, y + h), 10, 10, p);
++        p.setColor(0xFF26262E);
++        c.drawRect(x, y, x + w, y + 44, p);
++        p.setColor(0xFFBBBBBB);
++        p.setTextSize(22);
++        c.drawText(title, x + 70, y + 30, p);
++        p.setColor(0xFF2F2F3A);
++        for (int i = 0; i < 6; i++) c.drawRoundRect(new RectF(x + 26, y + 80 + i * 40, x + 26 + w * (0.4f + 0.1f * ((i * 3) % 4)), y + 98 + i * 40), 9, 9, p);
++    }
++}
+diff --git a/app/src/main/java/com/solinear/stream/GamePadView.java b/app/src/main/java/com/solinear/stream/GamePadView.java
+new file mode 100644
+index 00000000..ed76b201
+--- /dev/null
++++ b/app/src/main/java/com/solinear/stream/GamePadView.java
+@@ -0,0 +1,220 @@
++package com.solinear.stream;
++
++import android.content.Context;
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.graphics.drawable.GradientDrawable;
++import android.graphics.drawable.StateListDrawable;
++import android.view.Gravity;
++import android.view.MotionEvent;
++import android.view.View;
++import android.widget.FrameLayout;
++import android.widget.TextView;
++
++import com.solinear.ui.Sol;
++
++/**
++ * Game pad overlay on the bottom 42% of its parent: a stick that sends W/A/S/D and A/B/X/Y buttons that send
++ * Space/E/R/F. Touches outside the controls fall through to the stream.
++ * Add it with LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.BOTTOM); it sizes itself to 42% of the height.
++ */
++public class GamePadView extends FrameLayout {
++    public interface Listener {
++        void key(short vk, boolean down); // Windows VK code
++        void close();
++    }
++
++    private final Listener listener;
++    private final Stick stick;
++    private final Btn[] buttons = new Btn[4];
++
++    public GamePadView(Context c, Listener listener) {
++        super(c);
++        this.listener = listener;
++        stick = new Stick(c);
++        addView(stick, lp(c, 110, 110, Gravity.BOTTOM | Gravity.START, 18, 22));
++
++        String[] names = {"A", "B", "X", "Y"};
++        int[] vks = {0x20, 0x45, 0x52, 0x46}; // Space, E, R, F
++        for (int i = 0; i < 4; i++) {
++            buttons[i] = new Btn(c, names[i], vks[i]);
++            // 2x2 grid of 46dp cells with an 8dp gap, 70dp from the right and 22dp from the bottom
++            addView(buttons[i], lp(c, 46, 46, Gravity.BOTTOM | Gravity.END,
++                    70 + (i % 2 == 0 ? 54 : 0), 22 + (i < 2 ? 54 : 0)));
++        }
++
++        TextView x = Sol.text(c, "✕", 12, 0xFFCCCCCC, false);
++        x.setGravity(Gravity.CENTER);
++        x.setContentDescription("Close the game pad");
++        GradientDrawable bg = new GradientDrawable();
++        bg.setShape(GradientDrawable.OVAL);
++        bg.setColor(0x99000000);
++        bg.setStroke(Math.max(1, Sol.dp(c, 1)), 0xFF555555);
++        x.setBackground(bg);
++        x.setOnClickListener(v -> {
++            releaseAll();
++            listener.close();
++        });
++        addView(x, lp(c, 28, 28, Gravity.BOTTOM | Gravity.END, 70, 140));
++    }
++
++    /** A control anchored to a corner: dx from the side it hugs, dy from the bottom. */
++    private static LayoutParams lp(Context c, int w, int h, int gravity, int dx, int dy) {
++        LayoutParams lp = new LayoutParams(Sol.dp(c, w), Sol.dp(c, h), gravity);
++        if ((gravity & Gravity.END) != 0) lp.rightMargin = Sol.dp(c, dx); else lp.leftMargin = Sol.dp(c, dx);
++        lp.bottomMargin = Sol.dp(c, dy);
++        return lp;
++    }
++
++    @Override
++    protected void onMeasure(int w, int h) {
++        super.onMeasure(w, MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(h) * 42 / 100, MeasureSpec.EXACTLY));
++    }
++
++    /** Lets go of every key that is down. */
++    public void releaseAll() {
++        stick.reset();
++        for (Btn b : buttons) b.release();
++    }
++
++    @Override
++    protected void onDetachedFromWindow() {
++        super.onDetachedFromWindow();
++        releaseAll();
++    }
++
++    @Override
++    protected void onVisibilityChanged(View changed, int visibility) {
++        super.onVisibilityChanged(changed, visibility);
++        if (visibility != VISIBLE) releaseAll();
++    }
++
++    private class Stick extends View {
++        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
++        private final boolean[] on = new boolean[4]; // W A S D
++        private final int[] vks = {0x57, 0x41, 0x53, 0x44};
++        private float nx, ny;
++        private int id = -1;
++
++        Stick(Context c) {
++            super(c);
++        }
++
++        @Override
++        protected void onDraw(Canvas cv) {
++            float cx = getWidth() / 2f, cy = getHeight() / 2f, ring = Sol.dp(getContext(), 2);
++            p.setStyle(Paint.Style.FILL);
++            p.setColor(0x40000000);
++            cv.drawCircle(cx, cy, cx - ring / 2, p);
++            p.setStyle(Paint.Style.STROKE);
++            p.setStrokeWidth(ring);
++            p.setColor(0x59FFFFFF);
++            cv.drawCircle(cx, cy, cx - ring / 2, p);
++            p.setStyle(Paint.Style.FILL);
++            p.setColor(0x8CFFFFFF);
++            cv.drawCircle(cx + nx * getWidth() * 35f / 110, cy + ny * getWidth() * 35f / 110, getWidth() * 20f / 110, p);
++        }
++
++        @Override
++        public boolean onTouchEvent(MotionEvent e) {
++            switch (e.getActionMasked()) {
++                case MotionEvent.ACTION_DOWN:
++                    id = e.getPointerId(0);
++                    move(e);
++                    break;
++                case MotionEvent.ACTION_MOVE:
++                    move(e);
++                    break;
++                case MotionEvent.ACTION_POINTER_UP:
++                    if (e.getPointerId(e.getActionIndex()) == id) reset();
++                    break;
++                case MotionEvent.ACTION_UP:
++                case MotionEvent.ACTION_CANCEL:
++                    reset();
++                    break;
++                default: break;
++            }
++            return true;
++        }
++
++        private void move(MotionEvent e) {
++            int i = e.findPointerIndex(id);
++            if (i < 0) return;
++            float r = getWidth() / 2f;
++            nx = (e.getX(i) - r) / r;
++            ny = (e.getY(i) - r) / r;
++            float len = (float) Math.hypot(nx, ny);
++            if (len > 1) { nx /= len; ny /= len; }
++            set(ny < -0.35f, nx < -0.35f, ny > 0.35f, nx > 0.35f); // diagonals are two keys
++            invalidate();
++        }
++
++        void reset() {
++            id = -1;
++            nx = ny = 0;
++            set(false, false, false, false);
++            invalidate();
++        }
++
++        private void set(boolean... want) {
++            for (int i = 0; i < 4; i++) {
++                if (want[i] == on[i]) continue;
++                on[i] = want[i];
++                listener.key((short) vks[i], want[i]);
++            }
++        }
++    }
++
++    private class Btn extends TextView {
++        private final int vk;
++        private boolean down;
++
++        Btn(Context c, String label, int vk) {
++            super(c);
++            this.vk = vk;
++            setText(label);
++            setTextColor(0xFFFFFFFF);
++            setTypeface(Sol.monoBold(c));
++            setTextSize(14);
++            setGravity(Gravity.CENTER);
++            StateListDrawable bg = new StateListDrawable();
++            bg.addState(new int[]{android.R.attr.state_pressed}, circle(c, 0x66FFFFFF));
++            bg.addState(new int[]{}, circle(c, 0x59000000));
++            setBackground(bg);
++        }
++
++        private GradientDrawable circle(Context c, int fill) {
++            GradientDrawable d = new GradientDrawable();
++            d.setShape(GradientDrawable.OVAL);
++            d.setColor(fill);
++            d.setStroke(Sol.dp(c, 2), 0x66FFFFFF);
++            return d;
++        }
++
++        void release() {
++            if (!down) return;
++            down = false;
++            setPressed(false);
++            listener.key((short) vk, false);
++        }
++
++        @Override
++        public boolean onTouchEvent(MotionEvent e) {
++            switch (e.getActionMasked()) {
++                case MotionEvent.ACTION_DOWN:
++                    if (!down) {
++                        down = true;
++                        setPressed(true);
++                        listener.key((short) vk, true);
++                    }
++                    break;
++                case MotionEvent.ACTION_UP:
++                case MotionEvent.ACTION_CANCEL:
++                    release();
++                    break;
++                default: break;
++            }
++            return true;
++        }
++    }
++}
+diff --git a/app/src/main/java/com/solinear/stream/HostFiles.java b/app/src/main/java/com/solinear/stream/HostFiles.java
+new file mode 100644
+index 00000000..0d7a3177
+--- /dev/null
++++ b/app/src/main/java/com/solinear/stream/HostFiles.java
+@@ -0,0 +1,72 @@
++package com.solinear.stream;
++
++import android.content.ContentResolver;
++import android.database.Cursor;
++import android.net.Uri;
++import android.os.Build;
++import android.provider.OpenableColumns;
++import android.util.Base64;
++
++import com.solinear.SolinearNet;
++
++import org.json.JSONObject;
++
++import java.io.InputStream;
++import java.util.List;
++import java.util.UUID;
++
++/** Sends phone files to the host's Files folder with the agent's /file/put, like the desktop's files.rs send(). */
++public final class HostFiles {
++    public interface Progress { void update(long done, long total); }
++
++    private static final int CHUNK = 512 << 10; // files.rs CHUNK
++
++    private HostFiles() {}
++
++    /** Blocks; run on a worker thread. Returns null on success, else an error message. */
++    public static String send(ContentResolver cr, List<Uri> files, String hostIp, Progress progress) {
++        long total = 0, done = 0;
++        for (Uri u : files) total += Math.max(0, size(cr, u));
++        byte[] buf = new byte[CHUNK];
++        for (int i = 0; i < files.size(); i++) {
++            Uri u = files.get(i);
++            String name = name(cr, u);
++            String id = UUID.randomUUID().toString().replace("-", "");
++            try (InputStream in = cr.openInputStream(u)) {
++                if (in == null) return name + ": can't open";
++                long offset = 0;
++                while (true) {
++                    int n = 0, r;
++                    while (n < CHUNK && (r = in.read(buf, n, CHUNK - n)) > 0) n += r;
++                    boolean last = n < CHUNK;
++                    JSONObject b = new JSONObject().put("id", id).put("path", name).put("offset", offset)
++                            .put("data", Base64.encodeToString(buf, 0, n, Base64.NO_WRAP)).put("last", last);
++                    if (last && i + 1 == files.size()) b.put("from", Build.MODEL).put("batch_done", files.size());
++                    SolinearNet.Result res = SolinearNet.get().call("POST", "/peer/" + hostIp + "/agent/file/put", b, 60000);
++                    if (!res.ok()) return name + ": " + res.json.optString("error", "failed (" + res.code + ")");
++                    offset += n;
++                    done += n;
++                    progress.update(done, total);
++                    if (last) break;
++                }
++            } catch (Exception e) {
++                return name + ": " + e.getMessage();
++            }
++        }
++        return null;
++    }
++
++    private static String name(ContentResolver cr, Uri u) {
++        try (Cursor c = cr.query(u, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
++            if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0).replaceAll("[\\\\/:]", "_");
++        } catch (Exception ignored) {}
++        return "file";
++    }
++
++    private static long size(ContentResolver cr, Uri u) {
++        try (Cursor c = cr.query(u, new String[]{OpenableColumns.SIZE}, null, null, null)) {
++            if (c != null && c.moveToFirst() && !c.isNull(0)) return c.getLong(0);
++        } catch (Exception ignored) {}
++        return 0;
++    }
++}
+diff --git a/app/src/main/java/com/solinear/stream/KeyBarView.java b/app/src/main/java/com/solinear/stream/KeyBarView.java
+index da370e60..1a7c4a07 100644
+--- a/app/src/main/java/com/solinear/stream/KeyBarView.java
++++ b/app/src/main/java/com/solinear/stream/KeyBarView.java
+@@ -3,16 +3,18 @@ package com.solinear.stream;
+ import android.app.AlertDialog;
+ import android.content.Context;
+ import android.content.SharedPreferences;
+-import android.graphics.drawable.ColorDrawable;
+-import android.graphics.drawable.Drawable;
++import android.content.res.Configuration;
++import android.graphics.Canvas;
++import android.graphics.Paint;
+ import android.graphics.drawable.GradientDrawable;
+-import android.graphics.drawable.LayerDrawable;
+ import android.graphics.drawable.StateListDrawable;
+ import android.os.Build;
++import android.os.SystemClock;
+ import android.text.InputType;
+ import android.view.Gravity;
+ import android.view.HapticFeedbackConstants;
+ import android.view.KeyEvent;
++import android.view.MotionEvent;
+ import android.view.View;
+ import android.view.WindowInsets;
+ import android.view.inputmethod.BaseInputConnection;
+@@ -20,7 +22,7 @@ import android.view.inputmethod.EditorInfo;
+ import android.view.inputmethod.InputConnection;
+ import android.view.inputmethod.InputMethodManager;
+ import android.widget.EditText;
+-import android.widget.HorizontalScrollView;
++import android.widget.FrameLayout;
+ import android.widget.LinearLayout;
+ import android.widget.TextView;
+ import android.widget.Toast;
+@@ -30,64 +32,67 @@ import com.solinear.ui.Sol;
+ import java.util.ArrayList;
+ import java.util.Locale;
+ 
+-/** Dark keyboard bar shown above the soft keyboard; sends Windows VK codes to the remote PC. */
++/**
++ * The keyboard. Opens as a bar (Custom, Shortcut, Ctrl, Shift, Alt, Win, more, close) on top of the phone's own
++ * keyboard. Touching a bar key swaps the phone keyboard for Solinear's own keys, which send real key down/up
++ * (several at once). With nothing held or latched any more, the phone keyboard comes back.
++ * Sends Windows VK codes; the caller adds Moonlight's 0x80 prefix.
++ */
+ public class KeyBarView extends LinearLayout {
+     public interface Listener {
+-        void key(short vk, boolean down); // Windows VK code; the caller adds Moonlight's 0x80 prefix
+-        void text(String s);              // plain text typed on the phone keyboard
+-        void close();                     // X tapped
++        void key(short vk, boolean down);
++        void text(String s);  // plain text typed on the phone keyboard
++        void close();         // the keyboard closed (X, Back, or close())
+     }
+ 
+-    private static final int ACCENT = Sol.RED; // an armed modifier
+-    private static final int[] MODS = {0xA2, 0xA0, 0xA4, 0x5B}; // Ctrl, Shift, Alt, Win
+-    private static final String[] MOD_NAMES = {"Ctrl", "Shift", "Alt", "Win"};
+-    private static final String SYMBOLS = "`~!@#$%^&*()-_=+[]{}\\|;:'\",./<>?";
+-    private static final String BASE_CHARS = "-=[]\\;',./`";
+-    private static final int[] BASE_VKS = {0xBD, 0xBB, 0xDB, 0xDD, 0xDC, 0xBA, 0xDE, 0xBC, 0xBE, 0xBF, 0xC0};
++    private static final int BG = 0xFF17172A, KEY = 0xFF24243A, KEY_DOWN = 0xFF4A4A6E;
++    private static final int[] MOD_VKS = {0xA2, 0xA0, 0xA4, 0x5B}; // Ctrl, Shift, Alt, Win
++    private static final String[] MOD_LABELS = {"Ctrl", "Shift", "Alt", "⊞"};
++    private static final String BASE_CHARS = "`-=[]\\;',./";
++    private static final int[] BASE_VKS = {0xC0, 0xBD, 0xBB, 0xDB, 0xDD, 0xDC, 0xBA, 0xDE, 0xBC, 0xBE, 0xBF};
++    private static final String[][] ABC_ROWS = {
++            {"Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"},
++            {"A", "S", "D", "F", "G", "H", "J", "K", "L", "⌫"},
++            {"⌨", "Z", "X", "C", "V", "B", "N", "M", "Space:2", "Enter:2"},
++            {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"}};
++    private static final String[][] MORE_ROWS = {
++            {"F1", "F2", "F3", "F4", "F5", "F6"}, {"F7", "F8", "F9", "F10", "F11", "F12"},
++            {"`", "Esc", "Tab", "PrtScr", "ScrLk", "Pause"}, {"", "▲", "", "Ins", "Home", "PgUp"},
++            {"◀", "▼", "▶", "Del", "End", "PgDn"}, {"-", "=", "[", "]", "\\", ";", "'", ",", ".", "/"}};
+     private static final String[] SHORTCUTS = {"Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+Z", "Ctrl+Y", "Ctrl+A",
+             "Ctrl+S", "Alt+Tab", "Alt+F4", "Win+D", "Win+E", "Ctrl+Shift+Esc", "Ctrl+Alt+Del"};
+-    private static final int PAGE_NONE = 0, PAGE_CUSTOM = 1, PAGE_SHORTCUT = 2, PAGE_EXTRA = 3;
++    private static final int ABC = 0, MORE = 1, CUSTOM = 2, SHORTCUT = 3;
++    private static final int K_PLAIN = 0, K_MOD = 1, K_TOGGLE = 2;
+ 
+     private final Listener listener;
+     private final SharedPreferences prefs;
+-    private final boolean[] armed = new boolean[4];
+-    private final TextView[] modButtons = new TextView[4];
+-    private final LinearLayout page;
++    private final ModLatch latch;
++    private final LinearLayout bar, body;
+     private final View sink;
+-    private int pageId = PAGE_NONE;
++    private final Key[] modKeys = new Key[4];
++    private Key customKey, shortcutKey, moreKey;
++    private boolean open, solinear, imeSeen; // solinear: our keys are showing instead of the phone keyboard
++    private int page = ABC;
+ 
+     public KeyBarView(Context ctx, Listener listener) {
+         super(ctx);
+         this.listener = listener;
+         prefs = ctx.getSharedPreferences("solinear", Context.MODE_PRIVATE);
++        latch = new ModLatch(4, (m, down) -> listener.key((short) MOD_VKS[m], down));
+         setOrientation(VERTICAL);
+-        LayerDrawable bar = new LayerDrawable(new Drawable[]{new ColorDrawable(Sol.LINE), new ColorDrawable(Sol.SURFACE)});
+-        bar.setLayerInset(1, 0, dp(1), 0, 0); // 1px top border
+-        setBackground(bar);
+-
+-        page = new LinearLayout(ctx);
+-        page.setOrientation(VERTICAL);
+-        page.setVisibility(GONE);
+-        addView(page);
+-
+-        LinearLayout main = newRow(this);
+-        main.addView(btn("Custom", null, v -> showPage(PAGE_CUSTOM)));
+-        main.addView(btn("Shortcut", null, v -> showPage(PAGE_SHORTCUT)));
+-        for (int i = 0; i < 4; i++) {
+-            final int idx = i;
+-            modButtons[i] = btn(MOD_NAMES[i], null, v -> {
+-                armed[idx] = !armed[idx];
+-                v.setSelected(armed[idx]);
+-            });
+-            main.addView(modButtons[i]);
+-        }
+-        main.addView(btn("...", "More keys", v -> showPage(PAGE_EXTRA)));
+-        TextView x = btn("✕", "Close", v -> listener.close());
+-        x.setTextColor(Sol.MUTED);
+-        main.addView(x);
+-
++        setBackgroundColor(BG);
++        setClickable(true); // taps between keys must not reach the stream
++        int p = dp(3.5f);
++        setPadding(p, p, p, p);
++
++        bar = new LinearLayout(ctx);
++        addView(bar, new LayoutParams(-1, -2));
++        body = new LinearLayout(ctx);
++        body.setOrientation(VERTICAL);
++        addView(body, new LayoutParams(-1, -2));
+         sink = new Sink(ctx);
+         addView(sink, new LayoutParams(1, 1));
++        buildBar();
+ 
+         // Immersive stream: adjustResize does not apply, so lift ourselves by the IME height.
+         setOnApplyWindowInsetsListener((v, insets) -> {
+@@ -95,6 +100,9 @@ public class KeyBarView extends LinearLayout {
+                     ? insets.getInsets(WindowInsets.Type.ime()).bottom
+                     : insets.getSystemWindowInsetBottom();
+             setTranslationY(-bottom);
++            // The phone keyboard went away by itself (its own hide button or Back): nothing left to type on.
++            if (bottom > dp(80)) imeSeen = true;
++            else if (open && !solinear && imeSeen) post(this::close);
+             return insets;
+         });
+     }
+@@ -105,7 +113,94 @@ public class KeyBarView extends LinearLayout {
+         requestApplyInsets();
+     }
+ 
+-    public void showKeyboard() {
++    @Override
++    protected void onConfigurationChanged(Configuration c) {
++        super.onConfigurationChanged(c);
++        buildBar(); // key sizes differ in landscape
++        buildBody();
++    }
++
++    // ---- public API ----
++
++    public boolean isOpen() {
++        return open;
++    }
++
++    /** Shows the bar and the phone keyboard. */
++    public void open() {
++        if (open) return;
++        open = true;
++        solinear = false;
++        page = ABC;
++        imeSeen = false;
++        buildBar();
++        buildBody();
++        setVisibility(VISIBLE);
++        showIme();
++    }
++
++    /** Lets go of every held or latched key, hides the keyboard and this bar. */
++    public void close() {
++        if (!open) return;
++        open = false;
++        latch.releaseAll();
++        hideIme();
++        setVisibility(GONE);
++        listener.close();
++    }
++
++    /** Opens straight on the Custom combos page (the menu's Custom). */
++    public void openCustom() {
++        open();
++        togglePage(CUSTOM);
++    }
++
++    /** The one floating keyboard button: a 50dp dark circle with the keyboard glyph. */
++    public static View fab(Context c, Runnable onClick) {
++        View v = new View(c) {
++            private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
++
++            @Override
++            protected void onDraw(Canvas cv) {
++                float u = Sol.dp(c, 24) / 24f, ox = (getWidth() - 24 * u) / 2, oy = (getHeight() - 24 * u) / 2;
++                p.setColor(0xFFFFFFFF);
++                for (int i = 0; i < 5; i++) cv.drawCircle(ox + (4 + 4 * i) * u, oy + 9 * u, 1.3f * u, p);
++                for (int i = 0; i < 4; i++) cv.drawCircle(ox + (6 + 4 * i) * u, oy + 13 * u, 1.3f * u, p);
++                cv.drawRoundRect(ox + 7 * u, oy + 16 * u, ox + 17 * u, oy + 18 * u, u, u, p);
++            }
++        };
++        GradientDrawable bg = new GradientDrawable();
++        bg.setShape(GradientDrawable.OVAL);
++        bg.setColor(0xE60F0F0F); // rgba(15,15,15,.9)
++        bg.setStroke(Math.max(1, Sol.dp(c, 1)), 0xFF333333);
++        v.setBackground(bg);
++        v.setContentDescription("Keyboard");
++        v.setOnClickListener(x -> onClick.run());
++        v.setLayoutParams(new FrameLayout.LayoutParams(Sol.dp(c, 50), Sol.dp(c, 50)));
++        return v;
++    }
++
++    // ---- phone keyboard <-> ours ----
++
++    private void toSolinear() {
++        if (solinear) return;
++        solinear = true;
++        imeSeen = false;
++        hideIme();
++        buildBody();
++    }
++
++    private void toPhone() {
++        latch.releaseAll();
++        solinear = false;
++        page = ABC;
++        imeSeen = false;
++        buildBody();
++        paintBar();
++        showIme();
++    }
++
++    private void showIme() {
+         sink.requestFocus();
+         sink.post(() -> {
+             InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+@@ -113,7 +208,7 @@ public class KeyBarView extends LinearLayout {
+         });
+     }
+ 
+-    public void hideKeyboard() {
++    private void hideIme() {
+         InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+         if (imm != null) imm.hideSoftInputFromWindow(sink.getWindowToken(), 0);
+     }
+@@ -153,21 +248,21 @@ public class KeyBarView extends LinearLayout {
+ 
+                 @Override
+                 public boolean deleteSurroundingText(int before, int after) {
+-                    for (int i = 0; i < Math.max(1, before); i++) sendKey(0x08);
++                    for (int i = 0; i < Math.max(1, before); i++) tap(0x08);
+                     return true;
+                 }
+ 
+                 @Override
+                 public boolean performEditorAction(int action) {
+-                    sendKey(0x0D);
++                    tap(0x0D);
+                     return true;
+                 }
+ 
+                 @Override
+                 public boolean sendKeyEvent(KeyEvent e) {
+                     if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
+-                    if (e.getKeyCode() == KeyEvent.KEYCODE_DEL) sendKey(0x08);
+-                    else if (e.getKeyCode() == KeyEvent.KEYCODE_ENTER) sendKey(0x0D);
++                    if (e.getKeyCode() == KeyEvent.KEYCODE_DEL) tap(0x08);
++                    else if (e.getKeyCode() == KeyEvent.KEYCODE_ENTER) tap(0x0D);
+                     else if (e.getUnicodeChar() != 0) typeText(String.valueOf((char) e.getUnicodeChar()));
+                     return true;
+                 }
+@@ -175,53 +270,48 @@ public class KeyBarView extends LinearLayout {
+         }
+     }
+ 
+-    // ---- sending ----
+-
+-    private void key(int vk, boolean down) {
+-        listener.key((short) vk, down);
++    private boolean typeText(String s) {
++        if ("\n".equals(s)) tap(0x0D);
++        else if (!s.isEmpty()) listener.text(s);
++        return true;
+     }
+ 
+-    /** Sends vk with the armed modifiers, then disarms them. */
+-    private void sendKey(int vk) {
+-        for (int i = 0; i < 4; i++) if (armed[i]) key(MODS[i], true);
+-        key(vk, true);
+-        key(vk, false);
+-        for (int i = 3; i >= 0; i--) if (armed[i]) key(MODS[i], false);
+-        disarm();
++    private void tap(int vk) {
++        listener.key((short) vk, true);
++        listener.key((short) vk, false);
+     }
+ 
+-    private void disarm() {
+-        for (int i = 0; i < 4; i++) {
+-            armed[i] = false;
+-            modButtons[i].setSelected(false);
+-        }
+-    }
++    // ---- key codes ----
+ 
+-    private boolean typeText(String s) {
+-        if (s.isEmpty()) return true;
+-        if ("\n".equals(s)) {
+-            sendKey(0x0D);
+-            return true;
++    private static int vkOf(String l) {
++        if (l.length() == 1) {
++            char c = l.charAt(0);
++            if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) return c;
++            int i = BASE_CHARS.indexOf(c);
++            if (i >= 0) return BASE_VKS[i];
+         }
+-        boolean any = false;
+-        for (boolean a : armed) any |= a;
+-        int vk = s.length() == 1 ? charVk(s.charAt(0)) : -1;
+-        if (any && vk >= 0) sendKey(vk);
+-        else {
+-            // A symbol we cannot map: send as text, and drop the modifiers so they do not stay stuck.
+-            if (any) disarm();
+-            listener.text(s);
++        if (l.matches("F([1-9]|1[0-2])")) return 0x70 + Integer.parseInt(l.substring(1)) - 1;
++        switch (l) {
++            case "⌫": return 0x08;
++            case "Space": return 0x20;
++            case "Enter": return 0x0D;
++            case "Esc": return 0x1B;
++            case "Tab": return 0x09;
++            case "PrtScr": return 0x2C;
++            case "ScrLk": return 0x91;
++            case "Pause": return 0x13;
++            case "◀": return 0x25;
++            case "▲": return 0x26;
++            case "▶": return 0x27;
++            case "▼": return 0x28;
++            case "Ins": return 0x2D;
++            case "Home": return 0x24;
++            case "End": return 0x23;
++            case "PgUp": return 0x21;
++            case "PgDn": return 0x22;
++            case "Del": return 0x2E;
++            default: return -1;
+         }
+-        return true;
+-    }
+-
+-    private static int charVk(char c) {
+-        if (c >= 'a' && c <= 'z') return 0x41 + (c - 'a');
+-        if (c >= 'A' && c <= 'Z') return 0x41 + (c - 'A');
+-        if (c >= '0' && c <= '9') return 0x30 + (c - '0');
+-        if (c == ' ') return 0x20;
+-        int i = BASE_CHARS.indexOf(c);
+-        return i >= 0 ? BASE_VKS[i] : -1;
+     }
+ 
+     /** "ctrl+shift+s" to VKs (modifiers first, then the one key); null if not understood. */
+@@ -263,59 +353,139 @@ public class KeyBarView extends LinearLayout {
+         }
+     }
+ 
++    /** Presses the combo together; a modifier already held or latched is left as it is. */
+     private void sendCombo(String combo) {
+         int[] vks = parseCombo(combo);
+         if (vks == null) return;
+-        for (int vk : vks) key(vk, true);
+-        for (int i = vks.length - 1; i >= 0; i--) key(vks[i], false);
+-    }
+-
+-    // ---- pages ----
+-
+-    private void showPage(int id) {
+-        pageId = pageId == id ? PAGE_NONE : id;
+-        page.removeAllViews();
+-        page.setVisibility(pageId == PAGE_NONE ? GONE : VISIBLE);
+-        if (pageId == PAGE_SHORTCUT) {
+-            LinearLayout r = newRow(page);
+-            for (String s : SHORTCUTS) r.addView(btn(s, null, v -> sendCombo(s)));
+-        } else if (pageId == PAGE_CUSTOM) {
+-            buildCustom();
+-        } else if (pageId == PAGE_EXTRA) {
+-            // Short (landscape) screens: everything in one scrolling row; otherwise three rows.
+-            boolean one = getResources().getConfiguration().screenHeightDp < 500;
+-            LinearLayout f = newRow(page);
+-            for (int i = 1; i <= 12; i++) f.addView(vkBtn("F" + i, null, 0x70 + i - 1));
+-            LinearLayout k = one ? f : newRow(page);
+-            String[] names = {"Esc", "Tab", "PrtScr", "Ins", "Home", "End", "PgUp", "PgDn", "Del"};
+-            int[] vks = {0x1B, 0x09, 0x2C, 0x2D, 0x24, 0x23, 0x21, 0x22, 0x2E};
+-            for (int i = 0; i < names.length; i++) k.addView(vkBtn(names[i], null, vks[i]));
+-            k.addView(vkBtn("←", "Left arrow", 0x25));
+-            k.addView(vkBtn("↑", "Up arrow", 0x26));
+-            k.addView(vkBtn("→", "Right arrow", 0x27));
+-            k.addView(vkBtn("↓", "Down arrow", 0x28));
+-            LinearLayout sym = one ? f : newRow(page);
+-            for (char c : SYMBOLS.toCharArray()) sym.addView(btn(String.valueOf(c), null, v -> typeText(String.valueOf(c))));
+-        }
++        latch.keyUsed();
++        boolean[] skip = new boolean[vks.length];
++        for (int i = 0; i < vks.length; i++)
++            for (int m = 0; m < 4; m++) skip[i] |= vks[i] == MOD_VKS[m] && latch.on(m);
++        for (int i = 0; i < vks.length; i++) if (!skip[i]) listener.key((short) vks[i], true);
++        for (int i = vks.length - 1; i >= 0; i--) if (!skip[i]) listener.key((short) vks[i], false);
+     }
+ 
+-    private void buildCustom() {
+-        page.removeAllViews();
+-        LinearLayout r = newRow(page);
+-        for (String c : prefs.getString("custom_combos", "").split("\n")) {
+-            if (c.isEmpty()) continue;
+-            TextView b = btn(c, null, v -> sendCombo(c));
+-            b.setOnLongClickListener(v -> {
+-                StringBuilder keep = new StringBuilder();
+-                for (String o : prefs.getString("custom_combos", "").split("\n"))
+-                    if (!o.isEmpty() && !o.equals(c)) keep.append(o).append('\n');
+-                prefs.edit().putString("custom_combos", keep.toString()).apply();
+-                buildCustom();
+-                return true;
++    // ---- bar and pages ----
++
++    private void buildBar() {
++        bar.removeAllViews();
++        customKey = key("Custom", K_TOGGLE, 1.4f, () -> togglePage(CUSTOM), 10);
++        shortcutKey = key("Shortcut", K_TOGGLE, 1.4f, () -> togglePage(SHORTCUT), 10);
++        bar.addView(customKey);
++        bar.addView(shortcutKey);
++        for (int i = 0; i < 4; i++) {
++            final int m = i;
++            Key k = key(MOD_LABELS[i], K_MOD, 1, null, 11);
++            k.setContentDescription(i == 3 ? "Win" : MOD_LABELS[i]);
++            k.hold(() -> {
++                latch.press(m, SystemClock.uptimeMillis());
++                toSolinear();
++                paintBar();
++            }, () -> {
++                latch.release(m, SystemClock.uptimeMillis());
++                paintBar();
++                if (!latch.any() && page == ABC) toPhone(); // every special key let go
+             });
+-            r.addView(b);
++            modKeys[i] = k;
++            bar.addView(k);
+         }
+-        r.addView(btn("+", "Add custom shortcut", v -> addCustomDialog()));
++        moreKey = key("•••", K_TOGGLE, 1, () -> togglePage(MORE), 11);
++        bar.addView(moreKey);
++        Key x = key("✕", K_PLAIN, 1, this::close, 11);
++        x.setContentDescription("Close");
++        bar.addView(x);
++        paintBar();
++    }
++
++    private void paintBar() {
++        for (int i = 0; i < 4; i++) modKeys[i].setSelected(latch.on(i));
++        customKey.setSelected(solinear && page == CUSTOM);
++        shortcutKey.setSelected(solinear && page == SHORTCUT);
++        moreKey.setSelected(solinear && page == MORE);
++    }
++
++    /** Custom / Shortcut / ••• open their page and stay until tapped again. */
++    private void togglePage(int p) {
++        if (solinear && page == p) {
++            page = ABC;
++            if (!latch.any()) { toPhone(); return; }
++        } else {
++            page = p;
++            toSolinear();
++        }
++        buildBody();
++        paintBar();
++    }
++
++    private void buildBody() {
++        body.removeAllViews();
++        body.setVisibility(solinear ? VISIBLE : GONE);
++        if (!solinear) return;
++        if (page == ABC || page == MORE) {
++            for (String[] r : page == ABC ? ABC_ROWS : MORE_ROWS) body.addView(keyRow(r));
++        } else if (page == SHORTCUT) {
++            grid(SHORTCUTS, false);
++        } else {
++            ArrayList<String> combos = new ArrayList<>();
++            for (String c : prefs.getString("custom_combos", "").split("\n")) if (!c.isEmpty()) combos.add(c);
++            grid(combos.toArray(new String[0]), true);
++        }
++    }
++
++    private LinearLayout keyRow(String[] spec) {
++        LinearLayout r = new LinearLayout(getContext());
++        for (String s : spec) {
++            String[] p = s.split(":");
++            float span = p.length > 1 ? Float.parseFloat(p[1]) : 1;
++            String label = p[0];
++            if (label.isEmpty()) {
++                r.addView(blank(span));
++            } else if (label.equals("⌨")) {
++                Key k = key(label, K_PLAIN, span, this::toPhone, 12);
++                k.setContentDescription("Phone keyboard");
++                r.addView(k);
++            } else {
++                int vk = vkOf(label);
++                Key k = key(label, K_PLAIN, span, null, 12);
++                // Held special keys stay held after a key; every key's down/up is real, so several can be down at once.
++                k.hold(() -> { latch.keyUsed(); listener.key((short) vk, true); },
++                        () -> listener.key((short) vk, false));
++                r.addView(k);
++            }
++        }
++        return r;
++    }
++
++    /** Shortcut chips (and the saved Custom ones plus "+"), a few per row. */
++    private void grid(String[] items, boolean custom) {
++        int cols = Math.max(3, Math.min(7, getResources().getConfiguration().screenWidthDp / 110));
++        int n = items.length + (custom ? 1 : 0);
++        LinearLayout r = null;
++        for (int i = 0; i < n; i++) {
++            if (i % cols == 0) {
++                r = new LinearLayout(getContext());
++                body.addView(r);
++            }
++            Key k;
++            if (i == items.length) {
++                k = key("+", K_PLAIN, 1, this::addCustomDialog, 12);
++                k.setContentDescription("Add custom shortcut");
++            } else {
++                String c = items[i];
++                k = key(c, K_PLAIN, 1, () -> sendCombo(c), 12);
++                if (custom) k.onLong = () -> removeCustom(c);
++            }
++            r.addView(k);
++        }
++        if (r != null) for (int i = n; i % cols != 0; i++) r.addView(blank(1));
++    }
++
++    private void removeCustom(String c) {
++        StringBuilder keep = new StringBuilder();
++        for (String o : prefs.getString("custom_combos", "").split("\n"))
++            if (!o.isEmpty() && !o.equals(c)) keep.append(o).append('\n');
++        prefs.edit().putString("custom_combos", keep.toString()).apply();
++        buildBody();
+     }
+ 
+     private void addCustomDialog() {
+@@ -331,58 +501,109 @@ public class KeyBarView extends LinearLayout {
+                         return;
+                     }
+                     prefs.edit().putString("custom_combos", prefs.getString("custom_combos", "") + s + "\n").apply();
+-                    if (pageId == PAGE_CUSTOM) buildCustom();
++                    if (solinear && page == CUSTOM) buildBody();
+                 }).show();
+     }
+ 
+-    // ---- view helpers ----
+-
+-    private int dp(int v) {
+-        return Math.round(v * getResources().getDisplayMetrics().density);
+-    }
+-
+-    /** Adds a horizontally scrolling 44dp row to parent and returns the strip that holds the keys. */
+-    private LinearLayout newRow(LinearLayout parent) {
+-        HorizontalScrollView sv = new HorizontalScrollView(getContext());
+-        sv.setHorizontalScrollBarEnabled(false);
+-        LinearLayout strip = new LinearLayout(getContext());
+-        strip.setPadding(dp(3), 0, dp(3), 0);
+-        sv.addView(strip);
+-        parent.addView(sv, new LayoutParams(LayoutParams.MATCH_PARENT, dp(44)));
+-        return strip;
+-    }
+-
+-    private TextView vkBtn(String label, String desc, int vk) {
+-        return btn(label, desc, v -> sendKey(vk));
+-    }
+-
+-    private TextView btn(String label, String desc, OnClickListener click) {
+-        TextView t = new TextView(getContext());
+-        t.setText(label);
+-        t.setContentDescription(desc != null ? desc : label);
+-        t.setTextColor(Sol.TEXT);
+-        t.setTypeface(Sol.mono(getContext()));
+-        t.setTextSize(12);
+-        t.setGravity(Gravity.CENTER);
+-        t.setMinWidth(dp(44));
+-        t.setPadding(dp(12), 0, dp(12), 0);
+-        t.setFocusable(false); // never steal focus from the IME target
+-        StateListDrawable bg = new StateListDrawable();
+-        bg.addState(new int[]{android.R.attr.state_selected}, rect(ACCENT, ACCENT));
+-        bg.addState(new int[]{android.R.attr.state_pressed}, rect(Sol.PRESSED, Sol.BORDER_HI));
+-        bg.addState(new int[]{}, rect(Sol.WELL, Sol.LINE));
+-        t.setBackground(bg);
+-        t.setOnClickListener(v -> {
+-            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+-            click.onClick(v);
+-        });
+-        LayoutParams lp = new LayoutParams(LayoutParams.WRAP_CONTENT, dp(38));
+-        lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+-        t.setLayoutParams(lp);
+-        return t;
++    // ---- keys ----
++
++    private int dp(float v) {
++        return Sol.dp(getContext(), v);
++    }
++
++    private LayoutParams keyParams(float weight) {
++        boolean land = getResources().getConfiguration().screenHeightDp < 500;
++        LayoutParams lp = new LayoutParams(0, dp(land ? 26 : 34), weight);
++        lp.setMargins(dp(2.5f), dp(2.5f), dp(2.5f), dp(2.5f));
++        return lp;
++    }
++
++    private View blank(float weight) {
++        View v = new View(getContext());
++        v.setLayoutParams(keyParams(weight));
++        return v;
++    }
++
++    private Key key(String label, int kind, float weight, Runnable click, float sp) {
++        boolean land = getResources().getConfiguration().screenHeightDp < 500;
++        Key k = new Key(getContext(), label, kind, land ? sp - 1 : sp);
++        k.click = click;
++        k.setLayoutParams(keyParams(weight));
++        return k;
+     }
+ 
+-    private GradientDrawable rect(int fill, int stroke) {
+-        return Sol.box(getContext(), fill, stroke);
++    private static GradientDrawable shape(Context c, int fill, int stroke) {
++        GradientDrawable d = new GradientDrawable();
++        d.setCornerRadius(Sol.dp(c, 6));
++        d.setColor(fill);
++        if (stroke != 0) d.setStroke(Math.max(1, Sol.dp(c, 1)), stroke);
++        return d;
++    }
++
++    /** One key. Hold keys run down on touch and up on release (one finger each); the rest click on release. */
++    private static class Key extends TextView {
++        Runnable click, onLong, down, up;
++        private boolean longFired;
++        private final Runnable longRun = () -> { longFired = true; if (onLong != null) onLong.run(); };
++
++        Key(Context c, String label, int kind, float sp) {
++            super(c);
++            setText(label);
++            setContentDescription(label);
++            setTextColor(0xFFFFFFFF);
++            setTypeface(Sol.monoBold(c));
++            setTextSize(sp);
++            setGravity(Gravity.CENTER);
++            setSingleLine();
++            setPadding(Sol.dp(c, 2), 0, Sol.dp(c, 2), 0);
++            StateListDrawable bg = new StateListDrawable();
++            if (kind == K_MOD) bg.addState(new int[]{android.R.attr.state_selected}, shape(c, 0xFF000000, 0xFF555555));
++            if (kind == K_TOGGLE) {
++                GradientDrawable on = shape(c, 0, 0);
++                on.setColors(new int[]{0xFFFF8A5C, 0xFFFF6E6E}); // orange while on
++                bg.addState(new int[]{android.R.attr.state_selected}, on);
++            }
++            bg.addState(new int[]{android.R.attr.state_pressed}, shape(c, KEY_DOWN, 0));
++            bg.addState(new int[]{}, shape(c, KEY, 0));
++            setBackground(bg);
++        }
++
++        void hold(Runnable down, Runnable up) {
++            this.down = down;
++            this.up = up;
++        }
++
++        @Override
++        protected void onDetachedFromWindow() {
++            super.onDetachedFromWindow();
++            // Rebuilt under a finger: let the key go so it cannot stay stuck down on the host.
++            if (up != null && isPressed()) { setPressed(false); up.run(); }
++        }
++
++        @Override
++        public boolean onTouchEvent(MotionEvent e) {
++            switch (e.getActionMasked()) {
++                case MotionEvent.ACTION_DOWN:
++                    setPressed(true);
++                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
++                    longFired = false;
++                    if (onLong != null) postDelayed(longRun, 600);
++                    if (down != null) down.run();
++                    break;
++                case MotionEvent.ACTION_UP:
++                case MotionEvent.ACTION_CANCEL:
++                    if (!isPressed()) break;
++                    setPressed(false);
++                    removeCallbacks(longRun);
++                    int slop = Sol.dp(getContext(), 20);
++                    boolean inside = e.getActionMasked() == MotionEvent.ACTION_UP && e.getX() > -slop
++                            && e.getX() < getWidth() + slop && e.getY() > -slop && e.getY() < getHeight() + slop;
++                    if (up != null) up.run();
++                    else if (inside && !longFired && click != null) click.run();
++                    break;
++                default: break;
++            }
++            return true;
++        }
+     }
+ }
+diff --git a/app/src/main/java/com/solinear/stream/ModLatch.java b/app/src/main/java/com/solinear/stream/ModLatch.java
+new file mode 100644
+index 00000000..407e52a6
+--- /dev/null
++++ b/app/src/main/java/com/solinear/stream/ModLatch.java
+@@ -0,0 +1,80 @@
++package com.solinear.stream;
++
++/**
++ * Press/latch logic of the Ctrl/Shift/Alt/Win keys, free of Android so it can be checked on its own.
++ * A quick tap (under 300 ms, no other key meanwhile) toggles a latch; holding keeps it down only while pressed.
++ */
++final class ModLatch {
++    interface Out { void send(int mod, boolean down); }
++
++    private static final long TAP_MS = 300;
++    private final Out out;
++    private final boolean[] held, latched, used;
++    private final long[] t0;
++
++    ModLatch(int count, Out out) {
++        this.out = out;
++        held = new boolean[count];
++        latched = new boolean[count];
++        used = new boolean[count];
++        t0 = new long[count];
++    }
++
++    void press(int m, long now) {
++        t0[m] = now;
++        held[m] = true;
++        used[m] = false;
++        if (!latched[m]) out.send(m, true);
++    }
++
++    void release(int m, long now) {
++        held[m] = false;
++        boolean tap = now - t0[m] < TAP_MS && !used[m];
++        if (tap && latched[m]) { latched[m] = false; out.send(m, false); }
++        else if (tap) latched[m] = true;
++        else if (!latched[m]) out.send(m, false);
++    }
++
++    /** Any other key was pressed: a modifier held right now is a chord, not a tap. */
++    void keyUsed() {
++        for (int i = 0; i < used.length; i++) used[i] = true;
++    }
++
++    boolean on(int m) { return held[m] || latched[m]; }
++
++    boolean any() {
++        for (int i = 0; i < held.length; i++) if (on(i)) return true;
++        return false;
++    }
++
++    /** Key-up for everything that is down, and forget it. */
++    void releaseAll() {
++        for (int i = 0; i < held.length; i++) {
++            if (on(i)) out.send(i, false);
++            held[i] = latched[i] = false;
++        }
++    }
++
++    public static void main(String[] a) {
++        StringBuilder log = new StringBuilder();
++        ModLatch l = new ModLatch(2, (m, d) -> log.append(m).append(d ? "+" : "-").append(' '));
++        l.press(0, 0); l.release(0, 100);                       // tap: down, latched
++        check(l.on(0) && log.toString().equals("0+ "), "tap latches");
++        l.press(0, 1000); l.release(0, 1100);                   // tap again: up
++        check(!l.on(0) && log.toString().equals("0+ 0- "), "tap unlatches");
++        log.setLength(0);
++        l.press(1, 0); l.keyUsed(); l.release(1, 100);          // chord: up on release
++        check(!l.on(1) && log.toString().equals("1+ 1- "), "chord releases");
++        log.setLength(0);
++        l.press(0, 0); l.release(0, 100); l.press(1, 200); l.release(1, 900); // latched + slow hold
++        check(l.on(0) && !l.on(1), "slow hold is not latched");
++        log.setLength(0);
++        l.releaseAll();
++        check(!l.any() && log.toString().equals("0- "), "releaseAll");
++        System.out.println("ModLatch ok");
++    }
++
++    private static void check(boolean ok, String what) {
++        if (!ok) throw new AssertionError(what);
++    }
++}
+diff --git a/app/src/main/java/com/solinear/stream/Screenshot.java b/app/src/main/java/com/solinear/stream/Screenshot.java
+new file mode 100644
+index 00000000..6ac8a0c3
+--- /dev/null
++++ b/app/src/main/java/com/solinear/stream/Screenshot.java
+@@ -0,0 +1,68 @@
++package com.solinear.stream;
++
++import android.content.ContentValues;
++import android.content.Context;
++import android.graphics.Bitmap;
++import android.net.Uri;
++import android.os.Build;
++import android.os.Environment;
++import android.os.Handler;
++import android.os.HandlerThread;
++import android.provider.MediaStore;
++import android.view.PixelCopy;
++import android.view.SurfaceView;
++
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.OutputStream;
++import java.text.SimpleDateFormat;
++import java.util.Date;
++import java.util.Locale;
++import java.util.function.Consumer;
++
++/** Saves the stream picture (the SurfaceView's content, without our overlays) as a PNG in the phone's Photos. */
++public final class Screenshot {
++    private Screenshot() {}
++
++    /** done gets a short message for a toast, on a background thread. */
++    public static void take(Context ctx, SurfaceView view, Consumer<String> done) {
++        if (view.getWidth() == 0 || view.getHeight() == 0) { done.accept("No picture yet"); return; }
++        Bitmap bmp = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
++        HandlerThread t = new HandlerThread("screenshot");
++        t.start();
++        PixelCopy.request(view, bmp, result -> {
++            try {
++                if (result != PixelCopy.SUCCESS) { done.accept("Screenshot failed"); return; }
++                done.accept(save(ctx, bmp) ? "Screenshot saved to Photos" : "Screenshot failed");
++            } finally {
++                bmp.recycle();
++                t.quitSafely();
++            }
++        }, new Handler(t.getLooper()));
++    }
++
++    private static boolean save(Context ctx, Bitmap bmp) {
++        String name = "Solinear " + new SimpleDateFormat("yyyy-MM-dd HH.mm.ss", Locale.US).format(new Date()) + ".png";
++        try {
++            if (Build.VERSION.SDK_INT >= 29) {
++                ContentValues v = new ContentValues();
++                v.put(MediaStore.Images.Media.DISPLAY_NAME, name);
++                v.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
++                v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Solinear");
++                Uri u = ctx.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
++                if (u == null) return false;
++                try (OutputStream o = ctx.getContentResolver().openOutputStream(u)) {
++                    return o != null && bmp.compress(Bitmap.CompressFormat.PNG, 100, o);
++                }
++            }
++            // shortcut: before Android 10 it lands in the app's own Pictures folder (no storage permission asked)
++            File dir = ctx.getExternalFilesDir(Environment.DIRECTORY_PICTURES);
++            if (dir == null) return false;
++            try (OutputStream o = new FileOutputStream(new File(dir, name))) {
++                return bmp.compress(Bitmap.CompressFormat.PNG, 100, o);
++            }
++        } catch (Exception e) {
++            return false;
++        }
++    }
++}
+diff --git a/app/src/main/java/com/solinear/stream/StreamControls.java b/app/src/main/java/com/solinear/stream/StreamControls.java
+index e46eddc6..8705b137 100644
+--- a/app/src/main/java/com/solinear/stream/StreamControls.java
++++ b/app/src/main/java/com/solinear/stream/StreamControls.java
+@@ -1,28 +1,36 @@
+ package com.solinear.stream;
+ 
++import android.app.Activity;
+ import android.app.AlertDialog;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.SharedPreferences;
++import android.content.res.ColorStateList;
+ import android.graphics.drawable.ColorDrawable;
++import android.graphics.drawable.GradientDrawable;
+ import android.graphics.drawable.LayerDrawable;
++import android.net.Uri;
+ import android.os.Handler;
+ import android.os.Looper;
+ import android.preference.PreferenceManager;
++import android.text.SpannableString;
++import android.text.style.ForegroundColorSpan;
++import android.text.style.RelativeSizeSpan;
+ import android.util.DisplayMetrics;
+ import android.util.TypedValue;
+ import android.view.Gravity;
++import android.view.MotionEvent;
+ import android.view.View;
+ import android.view.ViewGroup;
+ import android.widget.FrameLayout;
+-import android.widget.ImageView;
+ import android.widget.LinearLayout;
+ import android.widget.ScrollView;
++import android.widget.Switch;
+ import android.widget.TextView;
+ import android.widget.Toast;
+ 
+ import com.limelight.Game;
+-import com.limelight.R;
++import com.limelight.binding.audio.AndroidAudioRenderer;
+ import com.limelight.nvstream.NvConnection;
+ import com.limelight.nvstream.input.KeyboardPacket;
+ import com.limelight.preferences.PreferenceConfiguration;
+@@ -32,11 +40,16 @@ import com.solinear.ui.Sol;
+ import org.json.JSONArray;
+ import org.json.JSONObject;
+ 
++import java.util.ArrayList;
+ import java.util.Arrays;
+-import java.util.function.IntConsumer;
++import java.util.List;
++import java.util.function.Consumer;
+ 
+-/** Solinear's in-stream controls: virtual mouse, key bar and the bottom menu sheet. */
++/** Solinear's in-stream controls: ring mouse + view (Viewport), the keyboard button, game pad and the menu sheet. */
+ public class StreamControls {
++    private static final int PICK_FILES = 0x501;
++    private static final String[] ROT = {"auto", "upright", "sideways"};
++
+     private final Game game;
+     private final FrameLayout root;
+     private final NvConnection conn;
+@@ -44,8 +57,10 @@ public class StreamControls {
+     private final SharedPreferences sp;
+     private final SharedPreferences moon;
+     private final Handler ui = new Handler(Looper.getMainLooper());
+-    private final VirtualMouseView mouse;
++    private final Viewport vp;
+     private final KeyBarView keyBar;
++    private final View kbFab;
++    private final GamePadView pad;
+     private final FrameLayout scrim;
+     private final LinearLayout panel;
+     private int mods;
+@@ -58,29 +73,36 @@ public class StreamControls {
+         sp = game.getSharedPreferences("solinear", Context.MODE_PRIVATE);
+         moon = PreferenceManager.getDefaultSharedPreferences(game);
+ 
+-        game.setTouchTrackpad(sp.getString("touch_mode", "cursor").equals("cursor"));
+-
+-        mouse = new VirtualMouseView(game, new VirtualMouseView.Listener() {
+-            public void move(int dx, int dy) { conn.sendMouseMove((short) dx, (short) dy); }
+-            public void button(int b, boolean down) {
+-                if (down) conn.sendMouseButtonDown((byte) b); else conn.sendMouseButtonUp((byte) b);
+-            }
+-            public void scroll(int clicks) { conn.sendMouseHighResScroll((short) (clicks * 120)); }
++        vp = new Viewport(game, root, conn, new Viewport.Listener() {
+             public void menu() { openSheet(); }
++            public void threeFingerTap() { openKeyboard(); }
++        });
++        vp.setTouchMode(!sp.getString("touch_mode", "cursor").equals("cursor"));
++        AndroidAudioRenderer.muted = false;
++
++        pad = new GamePadView(game, new GamePadView.Listener() {
++            public void key(short vk, boolean down) { sendKey(vk, down); }
++            public void close() { pad.setVisibility(View.GONE); }
+         });
+-        mouse.setVisibility(sp.getBoolean("vmouse_on", true) ? View.VISIBLE : View.GONE);
+-        root.addView(mouse, new FrameLayout.LayoutParams(
+-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
++        pad.setVisibility(View.GONE);
++        root.addView(pad, new FrameLayout.LayoutParams(
++                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.BOTTOM));
+ 
+         keyBar = new KeyBarView(game, new KeyBarView.Listener() {
+             public void key(short vk, boolean down) { sendKey(vk, down); }
+             public void text(String s) { conn.sendUtf8Text(s); }
+-            public void close() { closeKeyBar(); }
++            public void close() { kbFab.setVisibility(View.VISIBLE); }
+         });
+         keyBar.setVisibility(View.GONE);
+         root.addView(keyBar, new FrameLayout.LayoutParams(
+                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+ 
++        // the one floating button
++        kbFab = KeyBarView.fab(game, this::openKeyboard);
++        FrameLayout.LayoutParams fl = new FrameLayout.LayoutParams(dp(50), dp(50), Gravity.BOTTOM | Gravity.END);
++        fl.setMargins(0, 0, dp(12), dp(14));
++        root.addView(kbFab, fl);
++
+         // The scrim is GONE while closed, so it never steals stream touches.
+         scrim = new FrameLayout(game);
+         scrim.setBackgroundColor(0x66000000);
+@@ -89,18 +111,17 @@ public class StreamControls {
+         panel = new LinearLayout(game);
+         panel.setOrientation(LinearLayout.VERTICAL);
+         panel.setClickable(true); // taps on the panel must not reach the scrim
+-        // 1px #2a2a2a border on top and sides over the surface fill, square corners
+         LayerDrawable bg = new LayerDrawable(new android.graphics.drawable.Drawable[]{
+-                new ColorDrawable(Sol.LINE), new ColorDrawable(Sol.SURFACE)});
+-        bg.setLayerInset(1, dp(1), dp(1), dp(1), 0);
++                new ColorDrawable(Sol.LINE), new ColorDrawable(0xF7080808)});
++        bg.setLayerInset(1, 0, dp(1), 0, 0);
+         panel.setBackground(bg);
+-        panel.setPadding(dp(17), dp(17), dp(17), dp(20));
+-        // Anchored to the bottom, at most 70% of the height and 720dp wide, scrolling inside.
++        panel.setPadding(dp(14), 0, dp(14), dp(18));
++        // Anchored to the bottom, at most 78% of the height and 720dp wide, scrolling inside.
+         ScrollView sv = new ScrollView(game) {
+             @Override protected void onMeasure(int w, int h) {
+                 int maxW = Math.min(MeasureSpec.getSize(w), dp(720));
+                 super.onMeasure(MeasureSpec.makeMeasureSpec(maxW, MeasureSpec.EXACTLY),
+-                        MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(h) * 7 / 10, MeasureSpec.AT_MOST));
++                        MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(h) * 78 / 100, MeasureSpec.AT_MOST));
+             }
+         };
+         sv.addView(panel);
+@@ -111,13 +132,45 @@ public class StreamControls {
+         buildPanel();
+     }
+ 
+-    /** Back closes the sheet or key bar first; true if it did. */
++    /** Finger events on the picture, from Game; true if consumed. */
++    public boolean onTouch(MotionEvent e) { return vp.onTouch(e); }
++
++    public void threeFingerTap() { openKeyboard(); }
++
++    /** Back closes the sheet, keyboard or game pad first; true if it did. */
+     public boolean onBack() {
+         if (scrim.getVisibility() == View.VISIBLE) { closeSheet(); return true; }
+-        if (keyBar.getVisibility() == View.VISIBLE) { closeKeyBar(); return true; }
++        if (keyBar.isOpen()) { keyBar.close(); return true; }
++        if (pad.getVisibility() == View.VISIBLE) { pad.releaseAll(); pad.setVisibility(View.GONE); return true; }
+         return false;
+     }
+ 
++    public void onActivityResult(int requestCode, int resultCode, Intent data) {
++        if (requestCode != PICK_FILES || resultCode != Activity.RESULT_OK || data == null) return;
++        List<Uri> files = new ArrayList<>();
++        if (data.getClipData() != null) {
++            for (int i = 0; i < data.getClipData().getItemCount(); i++) files.add(data.getClipData().getItemAt(i).getUri());
++        } else if (data.getData() != null) {
++            files.add(data.getData());
++        }
++        if (files.isEmpty()) return;
++        toast("Sending " + files.size() + (files.size() == 1 ? " file…" : " files…"));
++        new Thread(() -> {
++            long[] shown = {0};
++            String err = HostFiles.send(game.getContentResolver(), files, hostIp, (done, total) -> {
++                long pct = total > 0 ? done * 100 / total : 0;
++                if (pct < 100 && pct / 25 > shown[0] / 25) { shown[0] = pct; toast("Sending… " + pct + "%"); }
++            });
++            toast(err == null ? "Sent to the host's Files folder" : "Send failed: " + err);
++        }).start();
++    }
++
++    private void openKeyboard() {
++        closeSheet();
++        kbFab.setVisibility(View.GONE);
++        keyBar.open();
++    }
++
+     private void sendKey(short vk, boolean down) {
+         int bit = 0;
+         switch (vk) {
+@@ -132,60 +185,117 @@ public class StreamControls {
+                 down ? KeyboardPacket.KEY_DOWN : KeyboardPacket.KEY_UP, (byte) mods, (byte) 0);
+     }
+ 
+-    private void closeKeyBar() {
+-        keyBar.hideKeyboard();
+-        keyBar.setVisibility(View.GONE);
++    /** Presses the keys in order, then lets go in reverse (Win+D, Ctrl+Alt+Del). */
++    private void combo(int... vks) {
++        for (int k : vks) sendKey((short) k, true);
++        for (int i = vks.length - 1; i >= 0; i--) sendKey((short) vks[i], false);
+     }
+ 
+     private void openSheet() {
++        if (keyBar.isOpen()) keyBar.close();
+         scrim.setVisibility(View.VISIBLE);
+         panel.setTranslationY(root.getHeight());
+         panel.animate().translationY(0).setDuration(200).start();
+     }
+ 
+     private void closeSheet() {
++        if (scrim.getVisibility() != View.VISIBLE) return;
+         panel.animate().translationY(root.getHeight()).setDuration(200)
+                 .withEndAction(() -> scrim.setVisibility(View.GONE)).start();
+     }
+ 
++    /** Closes the sheet, then runs r. */
++    private Runnable closing(Runnable r) { return () -> { closeSheet(); r.run(); }; }
++
+     private void buildPanel() {
+-        LinearLayout grid = new LinearLayout(game);
+-        grid.addView(tile(R.drawable.sol_quit, "Quit", () -> game.finish()));
+-        grid.addView(tile(R.drawable.sol_screen, "Screen", this::pickScreen));
+-        grid.addView(tile(R.drawable.sol_lock, "Lock", () -> hostAction("lock")));
+-        grid.addView(tile(R.drawable.sol_power, "Shut down", () -> confirm("Shut down the PC?", "shutdown")));
+-        grid.addView(tile(R.drawable.sol_restart, "Restart", () -> confirm("Restart the PC?", "restart")));
+-        grid.addView(tile(R.drawable.sol_keyboard, "Keyboard", () -> {
+-            closeSheet();
+-            keyBar.setVisibility(View.VISIBLE);
+-            keyBar.showKeyboard();
+-        }));
+-        panel.addView(grid);
++        // header: grab bar and ✕ CLOSE, both close the sheet
++        FrameLayout head = new FrameLayout(game);
++        View grab = new View(game);
++        grab.setBackground(Sol.box(game, 0xFF444444, 0));
++        FrameLayout grabHit = new FrameLayout(game);
++        grabHit.setPadding(dp(30), dp(12), dp(30), dp(12));
++        grabHit.addView(grab, new FrameLayout.LayoutParams(dp(40), dp(4)));
++        grabHit.setOnClickListener(v -> closeSheet());
++        grabHit.setContentDescription("Close the menu");
++        head.addView(grabHit, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
++        TextView x = Sol.text(game, "✕ CLOSE", 11, Sol.MUTED, false);
++        x.setPadding(dp(9), dp(5), dp(9), dp(5));
++        x.setBackground(Sol.pressable(game, 0, Sol.PRESSED, Sol.LINE));
++        x.setOnClickListener(v -> closeSheet());
++        head.addView(x, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL));
++        panel.addView(head, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
++
++        List<View> acts = new ArrayList<>();
++        acts.add(tile("✕", "Quit", true, () -> game.finish()));
++        acts.add(tile("⇄", "Screen", false, closing(this::pickScreen)));
++        acts.add(tile("●", "Record", false, () -> toast("Recording isn't available yet")));
++        acts.add(tile("▢", "Screenshot", false, closing(() ->
++                ui.postDelayed(() -> Screenshot.take(game, game.getStreamView(), this::toast), 300))));
++        View sound = tile("♪", "Sound on", false, null);
++        sound.setOnClickListener(v -> {
++            AndroidAudioRenderer.muted = !AndroidAudioRenderer.muted;
++            label(v).setText(AndroidAudioRenderer.muted ? "SOUND OFF" : "SOUND ON");
++        });
++        acts.add(sound);
++        acts.add(tile("▭", "Desktop", false, closing(() -> combo(0x5B, 0x44))));
++        acts.add(tile("⊡", "Lock", false, closing(() -> hostAction("lock"))));
++        View rot = tile("⟳", "Rotate: " + ROT[sp.getInt("rotation", 0) % 3], false, null);
++        rot.setOnClickListener(v -> {
++            int r = (sp.getInt("rotation", 0) + 1) % 3;
++            vp.setRotation(r);
++            label(v).setText(("Rotate: " + ROT[r]).toUpperCase());
++        });
++        acts.add(rot);
++        acts.add(tile("⏻", "Shut down", true, () -> confirm("Shut down the host?", "shutdown")));
++        acts.add(tile("↻", "Restart", true, () -> confirm("Restart the host?", "restart")));
++        acts.add(tile("⚙", "Settings", false, closing(() -> hostAction("control"))));
++        acts.add(tile("▤", "Task Mgr", false, closing(() -> hostAction("taskmgr"))));
++        acts.add(tile("▦", "Files", false, closing(() -> hostAction("explorer"))));
++        acts.add(tile("⇪", "Send files", false, closing(this::pickFiles)));
++        acts.add(tile("⌘", "C+A+Del", false, closing(() -> combo(0xA2, 0xA4, 0x2E))));
++        panel.addView(grid(acts));
+ 
+-        panel.addView(seg("Remote control", new String[]{"Cursor", "Touch"},
++        panel.addView(section("Mouse"));
++        panel.addView(Sol.segmented(game, new String[]{"Cursor", "Touch"},
+                 sp.getString("touch_mode", "cursor").equals("cursor") ? 0 : 1, i -> {
+                     sp.edit().putString("touch_mode", i == 0 ? "cursor" : "touch").apply();
+-                    game.setTouchTrackpad(i == 0);
++                    vp.setTouchMode(i == 1);
+                 }));
+-        panel.addView(seg("Virtual mouse", new String[]{"On", "Off"},
+-                sp.getBoolean("vmouse_on", true) ? 0 : 1, i -> {
+-                    sp.edit().putBoolean("vmouse_on", i == 0).apply();
+-                    mouse.setVisibility(i == 0 ? View.VISIBLE : View.GONE);
+-                }));
+-        panel.addView(seg("Quality", new String[]{"Smoother", "Auto", "Sharper"},
+-                sp.getInt("quality", 1), i -> applyStream(i, null, null)));
++        panel.addView(toggle("Virtual mouse", null, sp.getBoolean("vmouse_on", true), vp::setMouseEnabled));
++        panel.addView(toggle("Gaming mode", "mouse captured for 3D games, drag = look around", false, vp::setGaming));
++        panel.addView(toggle("Lock zoom and position", "no accidental pinch or pan", false, vp::setViewLocked));
+ 
+-        String match = matchPhone();
+-        String[] resValues = {match, "1280x720", "1920x1080", "2560x1440"};
+-        String curRes = moon.getString("list_resolution", "1920x1080");
+-        int ri = Arrays.asList(resValues).subList(1, 4).indexOf(curRes) + 1;
+-        if (ri == 0 && !match.equals(curRes)) ri = -1;
+-        panel.addView(seg("Resolution", new String[]{"Match phone", "720p", "1080p", "1440p"}, ri,
+-                i -> applyStream(sp.getInt("quality", 1), resValues[i], null)));
++        panel.addView(section("Keyboard"));
++        panel.addView(grid(Arrays.asList(
++                tile("⌨", "Keyboard", false, this::openKeyboard),
++                tile("✎", "Custom", false, () -> { openKeyboard(); keyBar.openCustom(); }),
++                tile("✚", "Game pad", false, closing(() -> pad.setVisibility(View.VISIBLE))))));
+ 
++        panel.addView(section("Picture"));
++        panel.addView(Sol.segmented(game, new String[]{"Smooth", "Auto", "Sharp"},
++                sp.getInt("quality", 1), i -> applyStream(i, null, null)));
++        String[] resValues = {matchPhone(), "1920x1080", "2560x1440", "3840x2160"};
++        int ri = Arrays.asList(resValues).indexOf(moon.getString("list_resolution", "1920x1080"));
++        panel.addView(spaced(Sol.segmented(game, new String[]{"Phone", "1080p", "1440p", "4K"}, ri,
++                i -> applyStream(sp.getInt("quality", 1), resValues[i], null))));
+         String[] fps = {"30", "60", "120"};
+-        int fi = Arrays.asList(fps).indexOf(moon.getString("list_fps", "60"));
+-        panel.addView(seg("FPS", fps, fi, i -> applyStream(sp.getInt("quality", 1), null, fps[i])));
++        panel.addView(spaced(Sol.segmented(game, new String[]{"30 fps", "60 fps", "120 fps"},
++                Arrays.asList(fps).indexOf(moon.getString("list_fps", "60")),
++                i -> applyStream(sp.getInt("quality", 1), null, fps[i]))));
++        panel.addView(toggle("Show stream stats", null, moon.getBoolean("checkbox_enable_perf_overlay", false), on -> {
++            moon.edit().putBoolean("checkbox_enable_perf_overlay", on).apply();
++            game.setPerfOverlay(on);
++        }));
++        panel.addView(stubToggle("Hide the host's wallpaper", "faster on slow networks"));
++
++        panel.addView(section("Privacy"));
++        panel.addView(stubToggle("Black out the host's screen", "people at the host see nothing"));
++    }
++
++    private void pickFiles() {
++        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
++                .setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
++        try { game.startActivityForResult(i, PICK_FILES); } catch (Exception e) { toast("No file picker on this phone"); }
+     }
+ 
+     /** The display's real size, landscape, even numbers. */
+@@ -217,7 +327,6 @@ public class StreamControls {
+     }
+ 
+     private void hostAction(String action) {
+-        closeSheet();
+         new Thread(() -> {
+             try {
+                 SolinearNet.Result r = SolinearNet.get().call("POST", "/peer/" + hostIp + "/agent/action",
+@@ -229,12 +338,11 @@ public class StreamControls {
+ 
+     private void confirm(String msg, String action) {
+         new AlertDialog.Builder(game).setMessage(msg)
+-                .setPositiveButton("Yes", (d, w) -> hostAction(action))
++                .setPositiveButton("Yes", (d, w) -> { closeSheet(); hostAction(action); })
+                 .setNegativeButton("Cancel", null).show();
+     }
+ 
+     private void pickScreen() {
+-        closeSheet();
+         new Thread(() -> {
+             try {
+                 SolinearNet.Result r = SolinearNet.get().call("GET", "/peer/" + hostIp + "/agent/info", null, 5000);
+@@ -266,36 +374,91 @@ public class StreamControls {
+         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, game.getResources().getDisplayMetrics());
+     }
+ 
+-    /** Fixed-glyph tile: the icon centred above an uppercase mono label. */
+-    private View tile(int icon, String label, Runnable click) {
++    /** Five tiles per row. */
++    private View grid(List<View> tiles) {
++        LinearLayout col = new LinearLayout(game);
++        col.setOrientation(LinearLayout.VERTICAL);
++        for (int i = 0; i < tiles.size(); i += 5) {
++            LinearLayout row = new LinearLayout(game);
++            for (int j = i; j < i + 5; j++) {
++                View t = j < tiles.size() ? tiles.get(j) : new View(game);
++                row.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
++            }
++            col.addView(row);
++        }
++        return col;
++    }
++
++    /** A glyph in a 36dp rounded box over a small mono label (the mock's .act). */
++    private View tile(String glyph, String label, boolean danger, Runnable click) {
+         LinearLayout t = new LinearLayout(game);
+         t.setOrientation(LinearLayout.VERTICAL);
+-        t.setGravity(Gravity.CENTER);
+-        t.setPadding(0, dp(10), 0, dp(10));
+-        t.setBackground(Sol.pressable(game, Sol.SURFACE, Sol.PRESSED, 0));
+-        t.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+-        ImageView g = new ImageView(game);
+-        g.setImageResource(icon);
+-        t.addView(g, new LinearLayout.LayoutParams(dp(26), dp(26)));
+-        TextView l = Sol.text(game, label.toUpperCase(), 9, Sol.MUTED, false);
+-        l.setLetterSpacing(0.08f);
++        t.setGravity(Gravity.CENTER_HORIZONTAL);
++        t.setPadding(0, dp(5), 0, dp(5));
++        t.setBackground(Sol.pressable(game, 0, Sol.PRESSED, 0));
++        TextView g = Sol.text(game, glyph, 14, danger ? Sol.RED : Sol.TEXT, true);
++        g.setGravity(Gravity.CENTER);
++        GradientDrawable box = Sol.box(game, 0, danger ? Sol.RED : 0xFF333333);
++        box.setCornerRadius(dp(10));
++        g.setBackground(box);
++        t.addView(g, new LinearLayout.LayoutParams(dp(36), dp(36)));
++        TextView l = Sol.text(game, label.toUpperCase(), 9, 0xFFDDDDDD, false);
+         l.setGravity(Gravity.CENTER);
+-        l.setSingleLine();
+-        l.setPadding(0, dp(6), 0, 0);
++        l.setMaxLines(2); // "ROTATE: SIDEWAYS" wraps on narrow phones
++        l.setPadding(0, dp(4), 0, 0);
+         t.addView(l, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+-        t.setOnClickListener(v -> click.run());
++        t.setContentDescription(label);
++        if (click != null) t.setOnClickListener(v -> click.run());
+         return t;
+     }
+ 
+-    /** A labelled row of exclusive choices; selected may be -1 (none highlighted). */
+-    private View seg(String title, String[] opts, int selected, IntConsumer onPick) {
+-        LinearLayout box = new LinearLayout(game);
+-        box.setOrientation(LinearLayout.VERTICAL);
+-        box.setPadding(0, dp(14), 0, 0);
++    private static TextView label(View tile) { return (TextView) ((LinearLayout) tile).getChildAt(1); }
++
++    private View section(String title) {
+         TextView t = Sol.kicker(game, title);
+-        t.setPadding(0, 0, 0, dp(6));
+-        box.addView(t);
+-        box.addView(Sol.segmented(game, opts, selected, onPick));
+-        return box;
++        t.setPadding(0, dp(14), 0, dp(6));
++        return t;
++    }
++
++    private View spaced(View v) {
++        v.setPadding(v.getPaddingLeft(), dp(6), v.getPaddingRight(), v.getPaddingBottom());
++        return v;
++    }
++
++    /** Label (+ grey hint) on the left, a switch on the right. */
++    private View toggle(String label, String hint, boolean on, Consumer<Boolean> changed) {
++        LinearLayout row = new LinearLayout(game);
++        row.setGravity(Gravity.CENTER_VERTICAL);
++        row.setPadding(0, dp(6), 0, dp(6));
++        TextView l = Sol.text(game, label, 13, Sol.TEXT, false);
++        if (hint != null) {
++            SpannableString h = new SpannableString("  (" + hint + ")");
++            h.setSpan(new ForegroundColorSpan(Sol.DIM), 0, h.length(), 0);
++            h.setSpan(new RelativeSizeSpan(0.85f), 0, h.length(), 0);
++            l.append(h);
++        }
++        row.addView(l, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
++        Switch s = new Switch(game);
++        s.setChecked(on);
++        s.setContentDescription(label);
++        int[][] st = {{android.R.attr.state_checked}, {}};
++        s.setThumbTintList(new ColorStateList(st, new int[]{0xFF000000, 0xFF666666}));
++        s.setTrackTintList(new ColorStateList(st, new int[]{0xFFECECEC, 0xFF222222}));
++        if (changed != null) s.setOnCheckedChangeListener((b, c) -> changed.accept(c));
++        row.addView(s);
++        row.setOnClickListener(v -> s.toggle());
++        return row;
++    }
++
++    /** A switch for something the host can't do yet: says so and stays off. */
++    private View stubToggle(String label, String hint) {
++        View row = toggle(label, hint, false, null);
++        Switch s = (Switch) ((LinearLayout) row).getChildAt(1);
++        s.setOnCheckedChangeListener((b, c) -> {
++            if (!c) return;
++            b.setChecked(false);
++            toast("The host can't do this yet");
++        });
++        return row;
+     }
+ }
+diff --git a/app/src/main/java/com/solinear/stream/Viewport.java b/app/src/main/java/com/solinear/stream/Viewport.java
+new file mode 100644
+index 00000000..48b8f195
+--- /dev/null
++++ b/app/src/main/java/com/solinear/stream/Viewport.java
+@@ -0,0 +1,288 @@
++package com.solinear.stream;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.content.pm.ActivityInfo;
++import android.view.Gravity;
++import android.view.MotionEvent;
++import android.view.View;
++import android.widget.FrameLayout;
++
++import com.limelight.Game;
++import com.limelight.nvstream.NvConnection;
++import com.limelight.ui.StreamView;
++
++import java.util.LinkedHashMap;
++import java.util.Map;
++
++/**
++ * Owns the stream picture's zoom and position (by sizing and placing the StreamView itself), the ring mouse whose
++ * tip is the host pointer, and the finger gestures on the picture. The geometry is a port of the approved mock.
++ */
++public class Viewport {
++    public interface Listener {
++        void menu();
++        void threeFingerTap();
++    }
++
++    private static final float SLACK = 170, MARGIN = 16, TIP_X = 2, TIP_Y = 4, MOUSE = VirtualMouseView.BOX;
++
++    private final Game game;
++    private final FrameLayout root;
++    private final StreamView view;
++    private final NvConnection conn;
++    private final Listener listener;
++    private final SharedPreferences sp;
++    private final float dp;
++    private final int hw, hh; // the picture in host pixels
++    private final VirtualMouseView mouse;
++    private final VirtualMouseView.Dot dot;
++
++    private double cx, cy;     // the host pointer, host pixels
++    private float zoom = 1, ox, oy;
++    private boolean enabled, shrunk, touch, gaming, viewLocked;
++    private int rotation;
++    private int rw, rh;
++    private boolean fixed;
++
++    // finger gestures on the picture
++    private final Map<Integer, float[]> pts = new LinkedHashMap<>();
++    private int maxPts;
++    private long downTime;
++    private float moved, d0, z0, lastCx, lastCy, scrollAcc;
++    private int mode; // 0 undecided, 1 pinch, 2 scroll, 3 pan/consumed
++    private boolean pinching;
++
++    public Viewport(Game game, FrameLayout root, NvConnection conn, Listener listener) {
++        this.game = game;
++        this.root = root;
++        this.view = game.getStreamView();
++        this.conn = conn;
++        this.listener = listener;
++        dp = game.getResources().getDisplayMetrics().density;
++        hw = game.getStreamWidth();
++        hh = game.getStreamHeight();
++        sp = game.getSharedPreferences("solinear", Context.MODE_PRIVATE);
++        cx = hw / 2.0;
++        cy = hh / 2.0;
++        enabled = sp.getBoolean("vmouse_on", true);
++        rotation = sp.getInt("rotation", 0);
++
++        mouse = new VirtualMouseView(game, new VirtualMouseView.Listener() {
++            public void moveBy(float dx, float dy) { Viewport.this.moveBy(dx, dy); }
++            public void button(int b, boolean down) {
++                sendPos();
++                if (down) conn.sendMouseButtonDown((byte) b); else conn.sendMouseButtonUp((byte) b);
++            }
++            public void click(int b) { button(b, true); button(b, false); }
++            public void scroll(int n) { conn.sendMouseHighResScroll((short) (-n * 120)); }
++            public void menu() { Viewport.this.listener.menu(); }
++            public void shrink() { shrunk = true; refresh(); }
++        });
++        dot = new VirtualMouseView.Dot(game, () -> { shrunk = false; refresh(); });
++        root.addView(mouse, new FrameLayout.LayoutParams(-2, -2));
++        root.addView(dot, new FrameLayout.LayoutParams(-2, -2));
++        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
++            if (r - l != or - ol || b - t != ob - ot) { zoom = 1; layout(); dot.dock(r - l, b - t, false); }
++        });
++        game.setTouchTrackpad(false);
++        refresh();
++    }
++
++    // ---------- the menu's controls ----------
++
++    public void setMouseEnabled(boolean on) {
++        enabled = on;
++        sp.edit().putBoolean("vmouse_on", on).apply();
++        refresh();
++    }
++
++    /** true = Touch (tap the picture to click there); false = Cursor (the ring mouse). */
++    public void setTouchMode(boolean t) { touch = t; refresh(); }
++
++    /** Gaming: no ring mouse, a drag on the picture is a relative mouse move (look around). */
++    public void setGaming(boolean g) { gaming = g; game.setTouchTrackpad(g); refresh(); }
++
++    /** Locks pinch, pan and the view following the mouse. */
++    public void setViewLocked(boolean l) { viewLocked = l; }
++
++    /** 0 = follows the phone, 1 = upright, 2 = sideways. */
++    public void setRotation(int mode) {
++        rotation = mode;
++        sp.edit().putInt("rotation", mode).apply();
++        game.setRequestedOrientation(orientationFor(game));
++    }
++
++    public static int orientationFor(Context c) {
++        switch (c.getSharedPreferences("solinear", Context.MODE_PRIVATE).getInt("rotation", 0)) {
++            case 1: return ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
++            case 2: return ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE;
++            default: return ActivityInfo.SCREEN_ORIENTATION_FULL_USER;
++        }
++    }
++
++    // ---------- geometry (the mock's bounds / apply / layout / place / follow / moveBy) ----------
++
++    private float fit() { return Math.min((float) rw / hw, (float) rh / hh); }
++    private float scale() { return fit() * zoom; }
++    private float sx() { return ox + (float) cx * scale(); }
++    private float sy() { return oy + (float) cy * scale(); }
++
++    private float[] bounds() { // x0, y0, minX, minY
++        float s = scale(), w = hw * s, h = hh * s;
++        float x0 = w < rw ? (rw - w) / 2 : 0, y0 = h < rh ? (rh - h) / 2 : 0;
++        return new float[]{x0, y0, Math.min(0, rw - w) - SLACK * dp, Math.min(0, rh - h) - SLACK * dp};
++    }
++
++    private void layout() {
++        rw = root.getWidth();
++        rh = root.getHeight();
++        if (rw == 0 || rh == 0) return;
++        if (zoom <= 1.001f) { float[] b = bounds(); ox = b[0]; oy = b[1]; }
++        apply();
++        follow();
++    }
++
++    private void apply() {
++        float[] b = bounds();
++        ox = Math.min(Math.max(ox, b[2]), b[0]);
++        oy = Math.min(Math.max(oy, b[3]), b[1]);
++        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) view.getLayoutParams();
++        int w = Math.round(hw * scale()), h = Math.round(hh * scale()), l = Math.round(ox), t = Math.round(oy);
++        if (lp.width != w || lp.height != h || lp.leftMargin != l || lp.topMargin != t) {
++            lp.width = w; lp.height = h; lp.leftMargin = l; lp.topMargin = t;
++            lp.gravity = Gravity.TOP | Gravity.START;
++            // a fixed-size surface scaled by layout is much cheaper than a surface the size of a 4x picture
++            if (!fixed) { fixed = true; view.setDesiredAspectRatio(0); view.getHolder().setFixedSize(hw, hh); }
++            view.setLayoutParams(lp);
++        }
++        place();
++    }
++
++    private void place() {
++        mouse.setX(sx() - TIP_X * dp - VirtualMouseView.PAD_PX * dp);
++        mouse.setY(sy() - TIP_Y * dp - VirtualMouseView.PAD_PX * dp);
++    }
++
++    private void follow() {
++        if (viewLocked || rw == 0) return;
++        float[] b = bounds();
++        float m = MARGIN * dp;
++        if (zoom <= 1.001f) { ox = b[0]; oy = b[1]; }
++        float sx = sx(), sy = sy();
++        float ext = ringShown() ? MOUSE * dp : 0; // a shrunk or hidden mouse needs no room
++        float right = sx - TIP_X * dp + ext, bottom = sy - TIP_Y * dp + ext;
++        if (sx < m) ox += m - sx; else if (right > rw - m) ox -= right - (rw - m);
++        if (sy < m) oy += m - sy; else if (bottom > rh - m) oy -= bottom - (rh - m);
++        apply();
++    }
++
++    private void moveBy(float dx, float dy) {
++        float s = scale();
++        cx = Math.min(Math.max(cx + dx / s, 0), hw - 1);
++        cy = Math.min(Math.max(cy + dy / s, 0), hh - 1);
++        follow(); // first slide the picture...
++        // ...and only where it can't slide further, keep the centre pad on the phone
++        float px = sx() - TIP_X * dp + 75 * dp, py = sy() - TIP_Y * dp + 75 * dp;
++        if (px > rw - 20 * dp) cx -= (px - (rw - 20 * dp)) / scale();
++        if (py > rh - 20 * dp) cy -= (py - (rh - 20 * dp)) / scale();
++        place();
++        sendPos();
++    }
++
++    private void sendPos() {
++        conn.sendMousePosition((short) Math.round(cx), (short) Math.round(cy), (short) hw, (short) hh);
++    }
++
++    private void zoomAt(float z, float px, float py) {
++        float old = scale();
++        zoom = Math.min(Math.max(z, 1), 4);
++        float s = scale(), hx = (px - ox) / old, hy = (py - oy) / old;
++        ox = px - hx * s;
++        oy = py - hy * s;
++        layout();
++    }
++
++    private boolean ringShown() { return enabled && !shrunk && !touch && !gaming; }
++
++    private void refresh() {
++        mouse.setVisibility(ringShown() ? View.VISIBLE : View.GONE);
++        boolean d = enabled && shrunk && !touch && !gaming;
++        dot.setVisibility(d ? View.VISIBLE : View.GONE);
++        if (d) dot.dock(root.getWidth(), root.getHeight(), false);
++        layout();
++    }
++
++    // ---------- finger gestures on the picture (root coordinates) ----------
++
++    /**
++     * Called by Game for finger events outside the ring mouse. Returns true if consumed here; false hands the event
++     * to Moonlight's own touch contexts (absolute, or relative in gaming mode).
++     */
++    public boolean onTouch(MotionEvent e) {
++        if (gaming) return false;
++        int a = e.getActionMasked();
++        if (a == MotionEvent.ACTION_DOWN) { pts.clear(); maxPts = 0; mode = 0; pinching = false; moved = 0; scrollAcc = 0; downTime = e.getEventTime(); }
++        if (a == MotionEvent.ACTION_CANCEL) { pts.clear(); boolean was = pinching; pinching = false; return was || ringShown(); }
++        for (int i = 0; i < e.getPointerCount(); i++) pts.put(e.getPointerId(i), new float[]{e.getX(i), e.getY(i)});
++        int upId = (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_POINTER_UP) ? e.getPointerId(e.getActionIndex()) : -1;
++        int n = pts.size();
++        maxPts = Math.max(maxPts, n);
++        float[] c = centre();
++        if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) { lastCx = c[0]; lastCy = c[1]; d0 = spread(); z0 = zoom; }
++        float dx = c[0] - lastCx, dy = c[1] - lastCy;
++        lastCx = c[0]; lastCy = c[1];
++        if (a == MotionEvent.ACTION_MOVE) moved += Math.abs(dx) + Math.abs(dy);
++
++        boolean ring = ringShown();
++        boolean consume;
++        if (ring) {
++            // the ring mouse is the pointer: a finger on the picture only pans and pinches, it sends nothing
++            if (a == MotionEvent.ACTION_MOVE && !viewLocked) {
++                if (n == 2 && d0 > 0) zoomAt(z0 * spread() / d0, c[0], c[1]);
++                else if (n == 1 && zoom > 1) { ox += dx; oy += dy; layout(); }
++            }
++            consume = true;
++        } else if (pinching) {
++            consume = true;
++            if (a == MotionEvent.ACTION_MOVE && n == 2 && !viewLocked) zoomAt(z0 * spread() / d0, c[0], c[1]);
++        } else {
++            consume = false;
++            if (n == 2 && a == MotionEvent.ACTION_MOVE) {
++                float dd = spread();
++                if (mode != 1) mode = Math.abs(dd - d0) > 30 * dp && !viewLocked ? 1 : mode == 0 && moved > 12 * dp ? 2 : mode;
++                if (mode == 1) { pinching = true; game.cancelTouches(); zoomAt(z0 * dd / d0, c[0], c[1]); consume = true; }
++                else if (mode == 0) consume = true; // wait to see whether this is a pinch or a scroll
++            }
++            if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_POINTER_UP) {
++                boolean quick = e.getEventTime() - downTime < 350 && moved < 14 * dp;
++                if (pts.size() == 1 && quick && maxPts == 2) rightClick(c);
++                else if (pts.size() == 1 && quick && maxPts == 3) { listener.threeFingerTap(); consume = true; }
++            }
++        }
++        if (upId >= 0) pts.remove(upId);
++        if (a == MotionEvent.ACTION_UP) pinching = false;
++        return consume;
++    }
++
++    private void rightClick(float[] c) {
++        float s = scale();
++        conn.sendMousePosition((short) Math.round(Math.min(Math.max((c[0] - ox) / s, 0), hw - 1)),
++                (short) Math.round(Math.min(Math.max((c[1] - oy) / s, 0), hh - 1)), (short) hw, (short) hh);
++        conn.sendMouseButtonDown((byte) 3);
++        conn.sendMouseButtonUp((byte) 3);
++    }
++
++    private float[] centre() {
++        float x = 0, y = 0;
++        for (float[] p : pts.values()) { x += p[0]; y += p[1]; }
++        return new float[]{x / pts.size(), y / pts.size()};
++    }
++
++    private float spread() {
++        if (pts.size() < 2) return 0;
++        java.util.Iterator<float[]> it = pts.values().iterator();
++        float[] a = it.next(), b = it.next();
++        return (float) Math.hypot(a[0] - b[0], a[1] - b[1]);
++    }
++}
+diff --git a/app/src/main/java/com/solinear/stream/VirtualMouseView.java b/app/src/main/java/com/solinear/stream/VirtualMouseView.java
+index 16e14af8..7b565ecc 100644
+--- a/app/src/main/java/com/solinear/stream/VirtualMouseView.java
++++ b/app/src/main/java/com/solinear/stream/VirtualMouseView.java
+@@ -4,130 +4,68 @@ import android.content.Context;
+ import android.content.SharedPreferences;
+ import android.graphics.Canvas;
+ import android.graphics.Paint;
++import android.graphics.Path;
+ import android.graphics.RectF;
+ import android.view.MotionEvent;
+ import android.view.View;
+ 
+-/** Floating ring-mouse overlay: centre trackpad, left/right arcs, top dot (middle/scroll), bottom menu, lock. */
++/**
++ * The grey ring mouse (150dp box, see the approved mock): centre pad, left/right arcs, top wheel dot, bottom menu
++ * dot, a x to shrink it and a padlock. It only reports gestures; {@link Viewport} owns where it is and the host.
++ */
+ public class VirtualMouseView extends View {
+     public interface Listener {
+-        void move(int dx, int dy);
++        void moveBy(float dx, float dy);       // pad or held arc dragged: screen pixels
+         void button(int button, boolean down); // 1 = left, 2 = middle, 3 = right
+-        void scroll(int clicks);               // +1 = up, -1 = down
++        void click(int button);                // arc tapped
++        void scroll(int notches);              // +1 = down, -1 = up
+         void menu();
++        void shrink();
+     }
+ 
+-    private static final int NONE = -1, PAD = 0, LEFT = 1, RIGHT = 2, TOP = 3, BOTTOM = 4, LOCK = 5, HANDLE = 6;
++    public static final int BOX = 150, PAD_PX = 12; // dp: the grey mouse, and room around it for the scroll ring
++    private static final int NONE = -1, PAD = 0, LEFT = 1, RIGHT = 2, WHEEL = 3, MENU = 4, MINI = 5, LOCK = 6;
+     private static final int MAXP = 32;
+-    private static final int BG = 0xCC0C0C0C, LINE = 0xFF383838, TRACK = 0x33FFFFFF, DOT = 0xFF141414;
+-    private static final int ACCENT = 0xFFD71921;
+-    private static final float SENS = 1.6f;
++    private static final int FILL = 0xDBCDCDCD, FILL_ON = 0xF2FFFFFF, EDGE = 0xCC282828, SHADOW = 0x59000000;
++    private static final int RED = 0xFFE0262E;
+ 
+     private final Listener listener;
+-    private final float dp;
+-    private final int size;
+-    private final float radius, padR, ringMid, band, dotR, lockR, slop, scrollStep;
++    private final float dp, pad;
+     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+-    private final RectF rect = new RectF();
++    private final Path path = new Path();
++    private final RectF rl = new RectF(), rr = new RectF();
+ 
+-    // Per-pointer state, indexed by MotionEvent pointer id.
+     private final int[] region = new int[MAXP];
+     private final float[] downX = new float[MAXP], downY = new float[MAXP];
+     private final float[] lastX = new float[MAXP], lastY = new float[MAXP];
+-    private final long[] downT = new long[MAXP];
+-    private final boolean[] moved = new boolean[MAXP];
+-    private float remX, remY, scrollAcc;
++    private final boolean[] held = new boolean[MAXP], dragged = new boolean[MAXP];
++    private final Runnable[] hold = new Runnable[MAXP];
+ 
+-    private boolean locked, restored;
+-    private int lpId = -1;
+-    private final Runnable longPress = new Runnable() {
+-        @Override public void run() {
+-            // Only buttons that act on release (top/bottom) may turn into a view drag; arcs stay held for drags.
+-            if (lpId >= 0 && !locked && (region[lpId] == TOP || region[lpId] == BOTTOM)) {
+-                region[lpId] = HANDLE;
+-                downX[lpId] = lastX[lpId];
+-                downY[lpId] = lastY[lpId];
+-                invalidate();
+-            }
+-        }
+-    };
++    private boolean locked, scrolling;
++    private float lastAng, acc;
++    private int notches, glowAt = -1;
++    private float glowAng;
+ 
+     public VirtualMouseView(Context ctx, Listener listener) {
+         super(ctx);
+         this.listener = listener;
+         dp = ctx.getResources().getDisplayMetrics().density;
+-        size = Math.round(168 * dp);
+-        radius = size / 2f - dp;
+-        padR = size * 0.225f;
+-        float outer = radius - 3 * dp, inner = padR + 6 * dp;
+-        ringMid = (outer + inner) / 2f;
+-        band = outer - inner;
+-        dotR = 13 * dp;
+-        lockR = 9 * dp;
+-        slop = 8 * dp;
+-        scrollStep = 24 * dp;
++        pad = PAD_PX * dp;
+         java.util.Arrays.fill(region, NONE);
+-        setAlpha(0.75f);
+         setContentDescription("Virtual mouse");
+-        locked = prefs().getBoolean("vmouse_locked", false);
++        locked = ctx.getSharedPreferences("solinear", Context.MODE_PRIVATE).getBoolean("vmouse_locked", false);
++        rl.set(pad + 4 * dp, pad + 22 * dp, pad + 38 * dp, pad + 128 * dp);
++        rr.set(pad + 112 * dp, pad + 22 * dp, pad + 146 * dp, pad + 128 * dp);
+     }
+ 
+-    private SharedPreferences prefs() {
+-        return getContext().getSharedPreferences("solinear", Context.MODE_PRIVATE);
+-    }
++    public int sizePx() { return Math.round((BOX + 2 * PAD_PX) * dp); }
+ 
+     @Override protected void onMeasure(int w, int h) {
+-        setMeasuredDimension(size, size);
++        setMeasuredDimension(sizePx(), sizePx());
+     }
+ 
+-    @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+-        super.onLayout(changed, l, t, r, b);
+-        // Parent has its final size by the time it lays out this child.
+-        if (!restored && getParent() instanceof View && ((View) getParent()).getWidth() > 0) {
+-            restored = true;
+-            View par = (View) getParent();
+-            SharedPreferences sp = prefs();
+-            float fx = sp.getFloat("vmouse_x", -1f), fy = sp.getFloat("vmouse_y", -1f);
+-            float x = fx >= 0 ? fx * par.getWidth() : par.getWidth() - size - 16 * dp;
+-            float y = fy >= 0 ? fy * par.getHeight() : par.getHeight() - size - 48 * dp;
+-            setX(clamp(x, par.getWidth() - size));
+-            setY(clamp(y, par.getHeight() - size));
+-        }
+-    }
+-
+-    private static float clamp(float v, float max) {
+-        return Math.max(0, Math.min(v, Math.max(0, max)));
+-    }
+-
+-    private void savePosition() {
+-        if (!(getParent() instanceof View)) return;
+-        View par = (View) getParent();
+-        if (par.getWidth() == 0 || par.getHeight() == 0) return;
+-        prefs().edit().putFloat("vmouse_x", getX() / par.getWidth())
+-                .putFloat("vmouse_y", getY() / par.getHeight())
+-                .putBoolean("vmouse_locked", locked).apply();
+-    }
+-
+-    private void moveView(float dx, float dy) {
+-        if (locked || !(getParent() instanceof View)) return;
+-        View par = (View) getParent();
+-        // Deltas are in view-local coordinates, which shift as the view moves, so they never accumulate.
+-        setX(clamp(getX() + dx, par.getWidth() - size));
+-        setY(clamp(getY() + dy, par.getHeight() - size));
+-    }
+-
+-    /** Region under (x, y) in view coordinates, or NONE outside the circle. */
+-    private int hit(float x, float y) {
+-        float c = size / 2f, dx = x - c, dy = y - c, d = (float) Math.hypot(dx, dy);
+-        if (d > radius) return NONE;
+-        float k = ringMid * 0.7071f;
+-        if (Math.hypot(dx, dy + ringMid) <= dotR + 4 * dp) return TOP;
+-        if (Math.hypot(dx, dy - ringMid) <= dotR + 4 * dp) return BOTTOM;
+-        if (Math.hypot(dx - k, dy + k) <= lockR + 2 * dp) return LOCK;
+-        if (d <= padR) return PAD;
+-        // Lower sector (more than 30 degrees below horizontal) is the move handle; when locked it just swallows touches.
+-        if (dy > 0.5f * d) return HANDLE;
+-        return dx < 0 ? LEFT : RIGHT;
++    private SharedPreferences prefs() {
++        return getContext().getSharedPreferences("solinear", Context.MODE_PRIVATE);
+     }
+ 
+     private boolean isDown(int r) {
+@@ -135,6 +73,18 @@ public class VirtualMouseView extends View {
+         return false;
+     }
+ 
++    private int hit(float x, float y) {
++        float c = pad + 75 * dp;
++        if (Math.hypot(x - (pad + 143 * dp), y - (pad + 9 * dp)) <= 16 * dp) return MINI;
++        if (Math.hypot(x - (pad + 138 * dp), y - (pad + 140 * dp)) <= 13 * dp) return LOCK;
++        if (Math.hypot(x - c, y - c) <= 30 * dp) return PAD;
++        if (Math.hypot(x - c, y - (pad + 18 * dp)) <= 17 * dp) return WHEEL;
++        if (Math.hypot(x - c, y - (pad + 132 * dp)) <= 17 * dp) return MENU;
++        if (rl.contains(x, y) || new RectF(rl.left - 4 * dp, rl.top, rl.right + 4 * dp, rl.bottom).contains(x, y)) return LEFT;
++        if (new RectF(rr.left - 4 * dp, rr.top, rr.right + 4 * dp, rr.bottom).contains(x, y)) return RIGHT;
++        return NONE;
++    }
++
+     @Override public boolean onTouchEvent(MotionEvent e) {
+         int a = e.getActionMasked(), idx = e.getActionIndex();
+         switch (a) {
+@@ -142,21 +92,23 @@ public class VirtualMouseView extends View {
+             case MotionEvent.ACTION_POINTER_DOWN: {
+                 int id = e.getPointerId(idx);
+                 float x = e.getX(idx), y = e.getY(idx);
+-                int r = id < MAXP ? hit(x, y) : NONE;
+-                if (r == NONE) return a != MotionEvent.ACTION_DOWN; // corners pass through; extra fingers are ignored
++                int r = id < MAXP && !(scrolling && hit(x, y) != WHEEL) ? hit(x, y) : NONE;
++                if (r == NONE) return a != MotionEvent.ACTION_DOWN;
+                 region[id] = r;
+-                downX[id] = lastX[id] = x;
+-                downY[id] = lastY[id] = y;
+-                downT[id] = e.getEventTime();
+-                moved[id] = false;
+-                if (r == PAD) { remX = remY = 0; }
+-                else if (r == TOP) scrollAcc = 0;
+-                else if (r == LEFT) listener.button(1, true);
+-                else if (r == RIGHT) listener.button(3, true);
+-                if ((r == TOP || r == BOTTOM) && !locked) {
+-                    removeCallbacks(longPress);
+-                    lpId = id;
+-                    postDelayed(longPress, 400);
++                // the view moves under the finger, so deltas are taken in the parent's coordinates
++                downX[id] = lastX[id] = x + getX();
++                downY[id] = lastY[id] = y + getY();
++                held[id] = dragged[id] = false;
++                if (r == LEFT || r == RIGHT) {
++                    final int b = r == LEFT ? 1 : 3, pid = id;
++                    hold[id] = () -> { if (region[pid] != NONE && !held[pid]) { held[pid] = true; listener.button(b, true); } };
++                    postDelayed(hold[id], 220);
++                } else if (r == WHEEL) {
++                    scrolling = true;
++                    lastAng = angle(x, y);
++                    glowAng = lastAng;
++                    acc = 0;
++                    notches = 0;
+                 }
+                 invalidate();
+                 return true;
+@@ -165,143 +117,292 @@ public class VirtualMouseView extends View {
+                 for (int i = 0; i < e.getPointerCount(); i++) {
+                     int id = e.getPointerId(i);
+                     if (id >= MAXP || region[id] == NONE) continue;
+-                    float x = e.getX(i), y = e.getY(i);
+-                    if (Math.hypot(x - downX[id], y - downY[id]) > slop) {
+-                        moved[id] = true;
+-                        if (lpId == id) { removeCallbacks(longPress); lpId = -1; }
+-                    }
++                    float x = e.getX(i), y = e.getY(i), px = x + getX(), py = y + getY();
++                    float dx = px - lastX[id], dy = py - lastY[id];
++                    lastX[id] = px;
++                    lastY[id] = py;
+                     switch (region[id]) {
+-                        case PAD: padMove(x - lastX[id], y - lastY[id]); break;
+-                        case TOP: scrollMove(lastY[id] - y); break;
+-                        case HANDLE: moveView(x - downX[id], y - downY[id]); break;
++                        case PAD:
++                            if (!locked) listener.moveBy(dx, dy);
++                            break;
++                        case LEFT:
++                        case RIGHT:
++                            if (!held[id] && Math.hypot(px - downX[id], py - downY[id]) > 4 * dp) {
++                                removeCallbacks(hold[id]);
++                                held[id] = true;
++                                listener.button(region[id] == LEFT ? 1 : 3, true);
++                            }
++                            if (held[id]) listener.moveBy(dx, dy);
++                            break;
++                        case WHEEL:
++                            if (Math.hypot(px - downX[id], py - downY[id]) > 4 * dp) dragged[id] = true;
++                            circle(x, y);
++                            break;
+                         default: break;
+                     }
+-                    lastX[id] = x;
+-                    lastY[id] = y;
+                 }
+                 return true;
+             case MotionEvent.ACTION_UP:
+-            case MotionEvent.ACTION_POINTER_UP: {
+-                int id = e.getPointerId(idx);
+-                if (id < MAXP) release(id, e.getX(idx), e.getY(idx), e.getEventTime(), false);
++            case MotionEvent.ACTION_POINTER_UP:
++                release(e.getPointerId(idx), e.getX(idx), e.getY(idx), false);
+                 return true;
+-            }
+             case MotionEvent.ACTION_CANCEL:
+-                for (int id = 0; id < MAXP; id++) release(id, 0, 0, 0, true);
++                for (int id = 0; id < MAXP; id++) release(id, 0, 0, true);
+                 return true;
+             default:
+                 return true;
+         }
+     }
+ 
+-    private void padMove(float dx, float dy) {
+-        // Mild acceleration: up to 2x for fast strokes; the fractional part is carried to the next event.
+-        float gain = SENS * (1f + Math.min(1f, (float) Math.hypot(dx, dy) / (10 * dp)));
+-        float fx = remX + dx * gain, fy = remY + dy * gain;
+-        int ix = (int) fx, iy = (int) fy;
+-        remX = fx - ix;
+-        remY = fy - iy;
+-        if (ix != 0 || iy != 0) listener.move(ix, iy);
++    private float angle(float x, float y) {
++        float c = pad + 75 * dp;
++        return (float) Math.atan2(y - c, x - c);
+     }
+ 
+-    private void scrollMove(float up) {
+-        scrollAcc += up;
+-        while (scrollAcc >= scrollStep) { scrollAcc -= scrollStep; listener.scroll(1); }
+-        while (scrollAcc <= -scrollStep) { scrollAcc += scrollStep; listener.scroll(-1); }
++    // 15 degrees per notch, clockwise = down
++    private void circle(float x, float y) {
++        float a = angle(x, y), d = a - lastAng;
++        if (d > Math.PI) d -= 2 * Math.PI;
++        if (d < -Math.PI) d += 2 * Math.PI;
++        lastAng = glowAng = a;
++        acc += d;
++        float step = (float) Math.PI / 12;
++        while (Math.abs(acc) >= step) {
++            int dir = acc > 0 ? 1 : -1;
++            acc -= dir * step;
++            notches++;
++            listener.scroll(dir);
++        }
++        invalidate();
+     }
+ 
+-    private void release(int id, float x, float y, long t, boolean cancel) {
++    private void release(int id, float x, float y, boolean cancel) {
+         int r = region[id];
+         if (r == NONE) return;
+         region[id] = NONE;
+-        if (lpId == id) { removeCallbacks(longPress); lpId = -1; }
++        if (hold[id] != null) removeCallbacks(hold[id]);
+         switch (r) {
+-            case LEFT: listener.button(1, false); break;
+-            case RIGHT: listener.button(3, false); break;
+-            case PAD:
+-                // No tap-click while the left arc is held: that would end the drag.
+-                if (!cancel && t - downT[id] < 200 && Math.hypot(x - downX[id], y - downY[id]) < slop && !isDown(LEFT)) {
+-                    listener.button(1, true);
+-                    listener.button(1, false);
+-                }
++            case LEFT: case RIGHT: {
++                int b = r == LEFT ? 1 : 3;
++                if (held[id]) listener.button(b, false);
++                else if (!cancel) listener.click(b);
+                 break;
+-            case TOP:
+-                if (!cancel && !moved[id]) { listener.button(2, true); listener.button(2, false); }
+-                break;
+-            case BOTTOM:
+-                if (!cancel && hit(x, y) == BOTTOM) listener.menu();
++            }
++            case WHEEL:
++                scrolling = false;
++                if (!cancel && notches == 0) listener.click(2);
+                 break;
++            case MENU: if (!cancel && hit(x, y) == MENU) listener.menu(); break;
++            case MINI: if (!cancel && hit(x, y) == MINI) listener.shrink(); break;
+             case LOCK:
+-                if (!cancel && hit(x, y) == LOCK) { locked = !locked; savePosition(); }
++                if (!cancel && hit(x, y) == LOCK) {
++                    locked = !locked;
++                    prefs().edit().putBoolean("vmouse_locked", locked).apply();
++                }
+                 break;
+-            case HANDLE: savePosition(); break;
+             default: break;
+         }
+         invalidate();
+     }
+ 
+     @Override protected void onDetachedFromWindow() {
+-        removeCallbacks(longPress);
+         // Never leave a button stuck down on the host if the view goes away mid-press.
+-        for (int id = 0; id < MAXP; id++) release(id, 0, 0, 0, true);
++        for (int id = 0; id < MAXP; id++) release(id, 0, 0, true);
+         super.onDetachedFromWindow();
+     }
+ 
+     @Override protected void onDraw(Canvas c) {
+-        float m = size / 2f;
+-        p.setStyle(Paint.Style.FILL);
+-        p.setColor(BG);
+-        c.drawCircle(m, m, radius, p);
++        float o = pad, cx = o + 75 * dp;
++        if (scrolling) {
++            p.setStyle(Paint.Style.FILL);
++            for (int i = 0; i < 24; i++) {
++                double a = i / 24.0 * Math.PI * 2 - Math.PI / 2;
++                p.setColor(i % 2 == 0 ? 0xFF888888 : 0xFFDDDDDD);
++                c.drawCircle(cx + (float) Math.cos(a) * 78 * dp, cx + (float) Math.sin(a) * 78 * dp, 4.5f * dp, p);
++            }
++            float gx = cx + (float) Math.cos(glowAng) * 78 * dp, gy = cx + (float) Math.sin(glowAng) * 78 * dp;
++            p.setShader(new android.graphics.RadialGradient(gx, gy, 17 * dp, new int[]{0xF2E0262E, 0x00E0262E},
++                    new float[]{0f, 0.7f}, android.graphics.Shader.TileMode.CLAMP));
++            c.drawCircle(gx, gy, 17 * dp, p);
++            p.setShader(null);
++            p.setColor(0xE6E0262E);
++            c.drawCircle(cx, o + 18 * dp, 14 * dp, p);
++            return;
++        }
++        // arcs: CSS border-radius 34/10 by 60/14 scaled to fit the 34x106 box
++        arc(c, rl, true, isDown(LEFT));
++        arc(c, rr, false, isDown(RIGHT));
++        part(c, cx, cx, 30 * dp, isDown(PAD));
++        if (locked) {
++            p.setStyle(Paint.Style.STROKE);
++            p.setStrokeWidth(2 * dp);
++            p.setColor(RED);
++            p.setPathEffect(new android.graphics.DashPathEffect(new float[]{4 * dp, 3 * dp}, 0));
++            c.drawCircle(cx, cx, 30 * dp + 5 * dp, p);
++            p.setPathEffect(null);
++        }
++        part(c, cx, o + 18 * dp, 14 * dp, isDown(WHEEL));
++        part(c, cx, o + 132 * dp, 14 * dp, isDown(MENU));
+         p.setStyle(Paint.Style.STROKE);
+-        p.setStrokeWidth(dp);
+-        p.setColor(LINE);
+-        c.drawCircle(m, m, radius - dp / 2, p);
+-
+-        rect.set(m - ringMid, m - ringMid, m + ringMid, m + ringMid);
+-        p.setStrokeWidth(band);
+-        p.setColor(isDown(LEFT) ? ACCENT : TRACK);
+-        c.drawArc(rect, 150, 90, false, p);
+-        p.setColor(isDown(RIGHT) ? ACCENT : TRACK);
+-        c.drawArc(rect, 300, 90, false, p);
+-
++        p.setStrokeWidth(2 * dp);
++        p.setColor(0xFF888888);
++        for (int k = -2; k <= 2; k++) {
++            float y = o + 132 * dp + k * 3 * dp;
++            c.drawLine(cx - 6 * dp, y, cx + 6 * dp, y, p);
++        }
++        // x to shrink, top right
++        float mx = o + 143 * dp, my = o + 9 * dp;
+         p.setStyle(Paint.Style.FILL);
+-        p.setColor(isDown(PAD) ? 0xCCD71921 : 0xCC141414);
+-        c.drawCircle(m, m, padR, p);
++        p.setColor(0x8C000000);
++        c.drawCircle(mx, my, 13 * dp, p);
+         p.setStyle(Paint.Style.STROKE);
+-        p.setStrokeWidth(1.5f * dp);
+-        p.setColor(LINE);
+-        c.drawCircle(m, m, padR, p);
+-
+-        dot(c, m, m - ringMid, dotR, isDown(TOP));
+-        dot(c, m, m + ringMid, dotR, isDown(BOTTOM));
+-        // "≡" drawn as lines so it doesn't depend on font glyph coverage.
+-        p.setColor(0xFFFFFFFF);
+         p.setStrokeWidth(2 * dp);
+-        p.setStrokeCap(Paint.Cap.ROUND);
+-        for (int k = -1; k <= 1; k++)
+-            c.drawLine(m - 6 * dp, m + ringMid + k * 4 * dp, m + 6 * dp, m + ringMid + k * 4 * dp, p);
+-
+-        float lx = m + ringMid * 0.7071f, ly = m - ringMid * 0.7071f;
+-        dot(c, lx, ly, lockR, isDown(LOCK));
++        p.setColor(0xFF777777);
++        c.drawCircle(mx, my, 12 * dp, p);
+         p.setColor(0xFFCCCCCC);
++        p.setStrokeWidth(1.6f * dp);
++        c.drawLine(mx - 4 * dp, my - 4 * dp, mx + 4 * dp, my + 4 * dp, p);
++        c.drawLine(mx - 4 * dp, my + 4 * dp, mx + 4 * dp, my - 4 * dp, p);
++        // padlock, bottom right
++        float lx = o + 138 * dp, ly = o + 140 * dp;
++        p.setStyle(Paint.Style.FILL);
++        p.setColor(0x8C000000);
++        c.drawCircle(lx, ly, 11 * dp, p);
++        p.setStyle(Paint.Style.STROKE);
++        p.setStrokeWidth(1.6f * dp);
++        p.setColor(locked ? RED : 0xFFCCCCCC);
++        c.drawCircle(lx, ly, 11 * dp, p);
+         p.setStyle(Paint.Style.FILL);
+-        rect.set(lx - 4 * dp, ly - 0.5f * dp, lx + 4 * dp, ly + 4.5f * dp);
+-        c.drawRoundRect(rect, dp, dp, p);
++        c.drawRoundRect(lx - 4.5f * dp, ly - 1 * dp, lx + 4.5f * dp, ly + 5 * dp, dp, dp, p);
+         p.setStyle(Paint.Style.STROKE);
+-        p.setStrokeWidth(1.5f * dp);
+-        float lift = locked ? 0 : 2.5f * dp; // open padlock: shackle raised, one leg missing
+-        rect.set(lx - 2.5f * dp, ly - 3 * dp - lift, lx + 2.5f * dp, ly + 2 * dp - lift);
+-        c.drawArc(rect, 180, locked ? 180 : 130, false, p);
+-        p.setStrokeCap(Paint.Cap.BUTT);
++        float lift = locked ? 0 : 2.5f * dp;
++        RectF sh = new RectF(lx - 3 * dp, ly - 6 * dp - lift, lx + 3 * dp, ly + 0 * dp - lift);
++        c.drawArc(sh, 180, 180, false, p);
++        if (locked) {
++            c.drawLine(lx - 3 * dp, ly - 3 * dp, lx - 3 * dp, ly - 1 * dp, p);
++            c.drawLine(lx + 3 * dp, ly - 3 * dp, lx + 3 * dp, ly - 1 * dp, p);
++        }
++    }
++
++    private void part(Canvas c, float x, float y, float r, boolean on) {
++        p.setStyle(Paint.Style.FILL);
++        p.setColor(SHADOW);
++        c.drawCircle(x, y, r + 2 * dp, p);
++        p.setColor(on ? FILL_ON : FILL);
++        c.drawCircle(x, y, r, p);
++        p.setStyle(Paint.Style.STROKE);
++        p.setStrokeWidth(2 * dp);
++        p.setColor(EDGE);
++        c.drawCircle(x, y, r - dp, p);
+     }
+ 
+-    private void dot(Canvas c, float cx, float cy, float r, boolean pressed) {
++    private void arc(Canvas c, RectF r, boolean left, boolean on) {
++        float f = 0.773f, big = 34 * f * dp, small = 10 * f * dp, vb = 60 * f * dp, vs = 14 * f * dp;
++        float[] rad = left ? new float[]{big, vb, small, vs, small, vs, big, vb} : new float[]{small, vs, big, vb, big, vb, small, vs};
++        path.reset();
++        path.addRoundRect(r, rad, Path.Direction.CW);
+         p.setStyle(Paint.Style.FILL);
+-        p.setColor(pressed ? ACCENT : DOT);
+-        c.drawCircle(cx, cy, r, p);
++        p.setColor(on ? FILL_ON : FILL);
++        c.drawPath(path, p);
+         p.setStyle(Paint.Style.STROKE);
+-        p.setStrokeWidth(1.5f * dp);
+-        p.setColor(LINE);
+-        c.drawCircle(cx, cy, r, p);
++        p.setStrokeWidth(2 * dp);
++        p.setColor(EDGE);
++        c.drawPath(path, p);
++    }
++
++    /** The small dark circle the shrunk mouse leaves: docked at the left or right edge, draggable, tap = mouse back. */
++    public static class Dot extends View {
++        public interface Listener { void restore(); }
++
++        private final Listener listener;
++        private final float dp;
++        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
++        private final SharedPreferences sp;
++        private boolean right;
++        private float yFrac;
++        private float sx, sy, l0, t0;
++        private boolean dragging, moved;
++
++        public Dot(Context ctx, Listener l) {
++            super(ctx);
++            listener = l;
++            dp = ctx.getResources().getDisplayMetrics().density;
++            sp = ctx.getSharedPreferences("solinear", Context.MODE_PRIVATE);
++            right = !"left".equals(sp.getString("vmouse_dot_side", "right"));
++            yFrac = sp.getFloat("vmouse_dot_y", 0.62f);
++            setContentDescription("Show the mouse");
++        }
++
++        @Override protected void onMeasure(int w, int h) {
++            setMeasuredDimension(Math.round(46 * dp), Math.round(46 * dp));
++        }
++
++        @Override protected void onLayout(boolean c, int l, int t, int r, int b) {
++            super.onLayout(c, l, t, r, b);
++            // it sits at the screen edge, where the system back swipe would otherwise take the drag
++            if (android.os.Build.VERSION.SDK_INT >= 29)
++                setSystemGestureExclusionRects(java.util.Collections.singletonList(new android.graphics.Rect(0, 0, r - l, b - t)));
++        }
++
++        /** Where it rests for the parent's size; animated unless animate is false. */
++        public void dock(int pw, int ph, boolean animate) {
++            if (dragging || pw == 0) return;
++            float x = right ? pw - 50 * dp : 4 * dp;
++            float y = Math.min(Math.max(yFrac * ph - 23 * dp, 8 * dp), ph - 54 * dp);
++            animate().cancel();
++            if (animate) animate().x(x).y(y).setDuration(200).start();
++            else { setX(x); setY(y); }
++        }
++
++        @Override public boolean onTouchEvent(MotionEvent e) {
++            View par = (View) getParent();
++            switch (e.getActionMasked()) {
++                case MotionEvent.ACTION_DOWN:
++                    animate().cancel();
++                    sx = e.getRawX(); sy = e.getRawY(); l0 = getX(); t0 = getY();
++                    dragging = true; moved = false;
++                    return true;
++                case MotionEvent.ACTION_MOVE: {
++                    float dx = e.getRawX() - sx, dy = e.getRawY() - sy;
++                    if (Math.abs(dx) + Math.abs(dy) > 6 * dp) moved = true;
++                    if (moved) { setX(l0 + dx); setY(t0 + dy); }
++                    return true;
++                }
++                case MotionEvent.ACTION_UP:
++                    dragging = false;
++                    if (!moved) { listener.restore(); return true; }
++                    right = getX() + 23 * dp >= par.getWidth() / 2f;
++                    yFrac = (getY() + 23 * dp) / par.getHeight();
++                    sp.edit().putString("vmouse_dot_side", right ? "right" : "left").putFloat("vmouse_dot_y", yFrac).apply();
++                    dock(par.getWidth(), par.getHeight(), true);
++                    return true;
++                case MotionEvent.ACTION_CANCEL:
++                    dragging = false;
++                    dock(par.getWidth(), par.getHeight(), true);
++                    return true;
++                default:
++                    return true;
++            }
++        }
++
++        @Override protected void onDraw(Canvas c) {
++            float m = 23 * dp;
++            p.setStyle(Paint.Style.FILL);
++            p.setColor(0xE00F0F0F);
++            c.drawCircle(m, m, m - dp, p);
++            p.setStyle(Paint.Style.STROKE);
++            p.setStrokeWidth(dp);
++            p.setColor(0xFF333333);
++            c.drawCircle(m, m, m - dp, p);
++            // a tilted mouse outline with a wheel notch
++            p.setColor(0xFFFFFFFF);
++            p.setStrokeWidth(1.8f * dp);
++            p.setStrokeCap(Paint.Cap.ROUND);
++            c.save();
++            c.rotate(-35, m, m);
++            c.drawRoundRect(m - 6 * dp, m - 9 * dp, m + 6 * dp, m + 9 * dp, 6 * dp, 6 * dp, p);
++            c.restore();
++            c.drawLine(m - dp, m - 3 * dp, m + dp, m - dp, p);
++        }
+     }
+ }
+-- 
+2.51.1.windows.1
+

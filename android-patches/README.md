@@ -19,16 +19,28 @@ What the patch adds (`com.solinear.DevicesActivity` is the launcher; the stock P
 On the stream (`com.solinear.stream`, only for streams started from the device list; stock Moonlight launches are
 unchanged):
 
-- **Ring mouse** (`VirtualMouseView`), floating and draggable: centre pad = trackpad (tap = click), left/right arcs =
-  buttons (hold left + move on the pad = drag), top dot = middle click / drag up-down to scroll, bottom ≡ = menu,
-  padlock pins it. Position and lock are remembered.
-- **Keyboard bar** (`KeyBarView`) above the phone keyboard: Custom (saved combos like `ctrl+shift+s`), Shortcut
-  (Ctrl+C/V/X/Z/Y/A/S, Alt+Tab, Alt+F4, Win+D/E, Ctrl+Shift+Esc, Ctrl+Alt+Del), sticky Ctrl/Shift/Alt/Win (red while
-  armed, released after the next key), `...` = F1–F12, Esc, Tab, PrtScr, Ins/Home/End/PgUp/PgDn/Del, arrows, symbols
-  (one scrolling row in landscape). Phone-keyboard typing goes through as text.
-- **Menu** (`StreamControls`): Quit, Screen (the agent's `/info` screens → `/screen`), Lock / Shut down / Restart
-  (`/action`, the last two confirmed), Keyboard; Cursor vs Touch mode, ring mouse on/off, Quality
-  (Smoother/Auto/Sharper = 0.6×/1×/1.6× Moonlight's default bitrate), resolution and fps (these reconnect).
+The approved mock is `spec/stream-controls-mock.html` (open it in a browser; it is interactive).
+
+- **Ring mouse** (`VirtualMouseView`, view logic in `Viewport`): the host pointer's tip is fixed to the grey mouse's
+  top-left corner (sent as absolute positions). Drag the centre pad to move it; left/right arcs = tap to click, hold or
+  drag = drag with that button; hold the top dot and circle it = scroll (clockwise down, 15° a notch), tap = middle
+  click; bottom striped dot = menu; padlock pins it; × shrinks it to a circle docked to the left/right edge (drag it,
+  tap to bring the mouse back). Near the right/bottom edge the picture slides the other way so the pointer reaches the
+  host's last pixel with the mouse still on screen. Pinch zooms 1×–4×; zoomed, the view follows the mouse.
+- With the mouse shrunk or off, or in Touch mode: Moonlight's touch gestures (tap = click there, drag = pointer
+  follows, 2-finger tap = right click, 2-finger swipe = scroll, 3-finger tap = keyboard) plus pinch = zoom.
+- **Keyboard** (`KeyBarView`, the only floating button): the phone's keyboard (any language, sent as text) with
+  Solinear's bar on top (Custom, Shortcut, Ctrl, Shift, Alt, Win, •••, ✕). Any bar key swaps in Solinear's own
+  keyboard (real key down/up, multi-touch); a tapped Ctrl/Shift/Alt/Win stays held until tapped again or ✕; with
+  nothing held (and not on •••) the phone keyboard comes back. ••• = F-keys, Esc/Tab/PrtScr/ScrLk/Pause, arrows,
+  Ins/Home/End/PgUp/PgDn/Del, symbols.
+- **Game pad** (`GamePadView`): stick = WASD, A/B/X/Y = Space/E/R/F.
+- **Menu** (`StreamControls`): Quit, Screen, Record (not yet), Screenshot (to Photos), Sound on/off, Desktop (Win+D),
+  Lock, Rotate (auto / upright / sideways), Shut down and Restart (confirmed), Settings / Task Mgr / Files (the
+  agent's `/action` control, taskmgr, explorer), Send files (`/file/put`, into the host's Files folder),
+  Ctrl+Alt+Del; Cursor/Touch, Virtual mouse, Gaming mode, Lock zoom and position; Keyboard, Custom, Game pad;
+  quality, resolution and fps (these reconnect), stream stats; Hide wallpaper and Black out the host's screen are
+  placeholders until the host supports them.
 
 Look: Solinear's desktop design (`com.solinear.ui.Sol`: near-black, 1px borders, white primary buttons, red accent,
 JetBrains Mono from `res/font`, OFL notice in `assets/`). Icon: Solinear's mark as an adaptive vector icon
@@ -41,7 +53,8 @@ installs it with `PackageInstaller` (Android asks once to allow installs from So
 never updates. Updates only install over an APK signed with the same key.
 
 Debug builds only: `adb shell am start -n com.solinear.client.debug/com.solinear.DevicesActivity --es demo_stream 100.64.0.1`
-opens the stream screen without connecting, to look at the controls.
+opens the stream screen without connecting: a fake 1920×1080 desktop is drawn and every input is logged
+(`adb logcat -s SolinearInput`) instead of sent.
 
 Build changes: applicationId `com.solinear.client` (installs next to real Moonlight), label "Solinear", minSdk 24
 (gomobile's minimum), ABIs `arm64-v8a` + `x86_64` only (what the Go library is built for), ndkVersion 28.2 (the
