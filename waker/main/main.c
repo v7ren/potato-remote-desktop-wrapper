@@ -55,13 +55,13 @@ static bool parse_mac(const char *s, uint8_t mac[6]) {
 
 /* Magic packet: 6 x 0xFF, then the MAC 16 times. Sent to the limited and the subnet broadcast,
  * on ports 9 and 7, three times: cheap, and Wi-Fi drops broadcasts. */
-static bool send_magic(const uint8_t mac[6]) {
+static int send_magic(const uint8_t mac[6]) {
     uint8_t pkt[102];
     memset(pkt, 0xFF, 6);
     for (int i = 0; i < 16; i++) memcpy(pkt + 6 + i * 6, mac, 6);
 
     int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (s < 0) return false;
+    if (s < 0) return 0;
     int yes = 1;
     setsockopt(s, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
 
@@ -83,7 +83,19 @@ static bool send_magic(const uint8_t mac[6]) {
         vTaskDelay(pdMS_TO_TICKS(100));
     }
     close(s);
-    return sent > 0;
+    return sent;
+}
+
+/* a tailnet peer's short name ("android-pixel-8", "ren"), else its address */
+static void peer_name(uint32_t ip, char *out, size_t cap) {
+    microlink_ip_to_str(ip, out);
+    microlink_peer_info_t p;
+    for (int i = 0; i < microlink_get_peer_count(ml); i++) {
+        if (microlink_get_peer_info(ml, i, &p) == ESP_OK && p.vpn_ip == ip && p.hostname[0]) {
+            snprintf(out, cap, "%.*s", (int)strcspn(p.hostname, "."), p.hostname);
+            return;
+        }
+    }
 }
 
 static void on_udp(microlink_udp_socket_t *sock, uint32_t src_ip, uint16_t src_port,
@@ -96,19 +108,20 @@ static void on_udp(microlink_udp_socket_t *sock, uint32_t src_ip, uint16_t src_p
     msg[n] = '\0';
     while (n && (msg[n - 1] == '\n' || msg[n - 1] == '\r')) msg[--n] = '\0';
 
-    char from[16];
-    microlink_ip_to_str(src_ip, from);
+    char from[24];
+    peer_name(src_ip, from, sizeof(from));
     const char *reply = "bad";
     uint8_t mac[6];
     static char log[256];
     if (strcmp(msg, "ping") == 0) {
         reply = "solinear-waker 1";
-        screen_event("ping %s", from);
+        screen_event("ping from %.15s", from);
     } else if (strcmp(msg, "log") == 0) {
         int64_t s = esp_timer_get_time() / 1000000;
         int n = snprintf(log, sizeof(log), "up %dh%02dm\n", (int)(s / 3600), (int)(s / 60 % 60));
         screen_log(log + n, sizeof(log) - n);
         reply = log;
+        screen_event("log read by %.13s", from);
     } else if (strncmp(msg, "wake ", 5) == 0 && parse_mac(msg + 5, mac)) {
         int64_t now = esp_timer_get_time();
         if (now - last_wake_us < 1000000 && memcmp(mac, last_mac, 6) == 0) {
@@ -116,11 +129,20 @@ static void on_udp(microlink_udp_socket_t *sock, uint32_t src_ip, uint16_t src_p
         } else {
             last_wake_us = now;
             memcpy(last_mac, mac, 6);
-            reply = send_magic(mac) ? "ok" : "fail";
-            screen_event("wake %02X%02X%02X%02X%02X%02X %s", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], reply);
+            /* "wake <mac> <pc name>": the name is optional, for the screen */
+            const char *pc = strlen(msg) > 23 ? msg + 23 : "a PC";
+            screen_status("WAKING", SCREEN_CYAN);
+            screen_event("%.10s asks:wake %.8s", from, pc);
+            screen_event("magic pkt %02X%02X%02X%02X%02X%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+            int sent = send_magic(mac);
+            reply = sent ? "ok" : "fail";
+            if (sent) screen_event("sent %d pkts on LAN", sent);
+            else screen_event("send FAILED (Wi-Fi?)");
+            screen_status(sent ? "SENT" : "FAILED", sent ? SCREEN_GREEN : SCREEN_RED);
         }
     }
-    if (strcmp(reply, "bad") == 0) screen_event("bad request %s", from);
+    if (strcmp(reply, "bad") == 0) screen_event("bad req from %.12s", from);
+    if (strcmp(reply, "busy") == 0) screen_event("repeat ignored (1s)");
     microlink_udp_send(sock, src_ip, src_port, reply, strlen(reply));
 }
 

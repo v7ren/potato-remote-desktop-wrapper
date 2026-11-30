@@ -573,8 +573,9 @@ impl App {
     /// Wake a sleeping host: every waker on the tailnet broadcasts its Wake-on-LAN packet (waker/), then wait
     /// (up to 2 min) for the host to come back online.
     pub fn wake(self: &Arc<Self>, ip: String) -> R {
-        let macs: Vec<String> = self.cfg.lock().unwrap().get("wake").and_then(|w| w[&ip]["macs"].as_array().cloned())
-            .unwrap_or_default().iter().filter_map(|m| m.as_str().map(String::from)).collect();
+        let saved = self.cfg.lock().unwrap().get("wake").map(|w| w[&ip].clone()).unwrap_or_default();
+        let macs: Vec<String> = saved["macs"].as_array().into_iter().flatten().filter_map(|m| m.as_str().map(String::from)).collect();
+        let name = saved["name"].as_str().unwrap_or_default().to_string(); // shown on the waker's screen
         if macs.is_empty() {
             return Err("Solinear doesn't know this PC's network card yet: connect to it once while it's on.".into());
         }
@@ -583,7 +584,7 @@ impl App {
             return Err("No Solinear Waker is online.".into());
         }
         let sent = wakers.iter().flat_map(|w| macs.iter().map(move |m| (w, m)))
-            .filter(|(w, m)| matches!(self.net.udp(&w.ip, 9, &format!("wake {m}")).as_deref(), Ok("ok" | "busy")))
+            .filter(|(w, m)| matches!(self.net.udp(&w.ip, 9, format!("wake {m} {name}").trim_end()).as_deref(), Ok("ok" | "busy")))
             .count();
         if sent == 0 {
             return Err("The waker didn't answer.".into());
