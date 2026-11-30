@@ -1,0 +1,246 @@
+From 293c8489fde6b4a29f03299e33a0f9cbb21a3230 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Tue, 1 Dec 2026 06:26:15 +0800
+Subject: [PATCH] Solinear: look around with one finger while another holds a
+ stick or button; drag speed in the menu; game pad buttons can toggle (tap on,
+ tap off) instead of hold
+
+---
+ .../java/com/solinear/stream/GamePadView.java | 63 ++++++++++++++++++-
+ .../com/solinear/stream/StreamControls.java   |  8 +++
+ .../java/com/solinear/stream/Viewport.java    | 48 +++++++++-----
+ 3 files changed, 99 insertions(+), 20 deletions(-)
+
+diff --git a/app/src/main/java/com/solinear/stream/GamePadView.java b/app/src/main/java/com/solinear/stream/GamePadView.java
+index a5f8829a..bcd7e737 100644
+--- a/app/src/main/java/com/solinear/stream/GamePadView.java
++++ b/app/src/main/java/com/solinear/stream/GamePadView.java
+@@ -37,6 +37,8 @@ public class GamePadView extends FrameLayout {
+         void mouseButton(byte button, boolean down); // Moonlight's 1 left, 2 middle, 3 right
+         void scroll(int notches); // + up
+         void mouseMove(short dx, short dy);
++        /** a finger on the picture while another holds a control: 0 down, 1 move, 2 up (pad coordinates) */
++        void freeFinger(int phase, float x, float y, long time);
+         void close();
+     }
+ 
+@@ -56,6 +58,7 @@ public class GamePadView extends FrameLayout {
+ 
+     private static class Ctl {
+         String type, action, label; // type "stick" | "btn"
++        boolean toggle;              // a button: tap to press and stay down, tap again to let go
+         float x, y;                  // centre, fraction of the pad
+         int size;                    // dp
+         View view;
+@@ -65,7 +68,8 @@ public class GamePadView extends FrameLayout {
+     private final SharedPreferences sp;
+     private final List<Ctl> ctls = new ArrayList<>();
+     private final LinearLayout editBar, inspector;
+-    private final TextView lookChip, actionChip;
++    private final TextView lookChip, actionChip, modeChip;
++    private int freeId = -1; // a finger on the picture while another holds a control
+     private boolean editing;
+     private Ctl selected;
+ 
+@@ -104,6 +108,14 @@ public class GamePadView extends FrameLayout {
+         inspector = new LinearLayout(c);
+         actionChip = chip(c, "", v -> pickAction());
+         inspector.addView(actionChip);
++        modeChip = chip(c, "", v -> {
++            if (selected == null || !(selected.view instanceof Btn)) return;
++            ((Btn) selected.view).release();
++            selected.toggle = !selected.toggle;
++            save();
++            select(selected);
++        });
++        inspector.addView(modeChip);
+         inspector.addView(chip(c, "Label", v -> editLabel()));
+         inspector.addView(chip(c, "Smaller", v -> resize(-8)));
+         inspector.addView(chip(c, "Bigger", v -> resize(8)));
+@@ -153,6 +165,7 @@ public class GamePadView extends FrameLayout {
+             k.type = o.optString("t", "btn");
+             k.action = o.optString("a", k.type.equals("stick") ? "wasd" : "k:32");
+             k.label = o.optString("l", "");
++            k.toggle = o.optBoolean("m", false);
+             k.x = (float) o.optDouble("x", 0.5);
+             k.y = (float) o.optDouble("y", 0.5);
+             k.size = Math.max(32, Math.min(220, o.optInt("s", k.type.equals("stick") ? 120 : 50)));
+@@ -166,7 +179,7 @@ public class GamePadView extends FrameLayout {
+         try {
+             for (Ctl k : ctls) {
+                 a.put(new JSONObject().put("t", k.type).put("a", k.action).put("l", k.label)
+-                        .put("x", k.x).put("y", k.y).put("s", k.size));
++                        .put("x", k.x).put("y", k.y).put("s", k.size).put("m", k.toggle));
+             }
+         } catch (Exception ignored) { }
+         sp.edit().putString(PREF, a.toString()).apply();
+@@ -220,6 +233,8 @@ public class GamePadView extends FrameLayout {
+         for (Ctl c : ctls) c.view.setAlpha(selected == null || c == selected ? 1f : 0.55f);
+         inspector.setVisibility(selected != null ? VISIBLE : GONE);
+         if (selected != null) actionChip.setText("Does: " + actionName(selected) + " ▾");
++        modeChip.setVisibility(selected != null && selected.view instanceof Btn ? VISIBLE : GONE);
++        if (selected != null) modeChip.setText(selected.toggle ? "Mode: Toggle" : "Mode: Hold");
+     }
+ 
+     private void add(String type) {
+@@ -327,6 +342,43 @@ public class GamePadView extends FrameLayout {
+ 
+     // ---------- playing ----------
+ 
++    /**
++     * Once a finger is on a control, Android gives this pad every later finger too, even one that lands on the
++     * picture; such a finger would go to the control. Catch it here and pass it on (gaming mode: look around).
++     */
++    @Override
++    public boolean dispatchTouchEvent(MotionEvent e) {
++        if (!editing) {
++            int a = e.getActionMasked(), idx = e.getActionIndex();
++            if (a == MotionEvent.ACTION_POINTER_DOWN && freeId < 0 && !onChild(e.getX(idx), e.getY(idx))) {
++                freeId = e.getPointerId(idx);
++                listener.freeFinger(0, e.getX(idx), e.getY(idx), e.getEventTime());
++                return true;
++            }
++            if (freeId >= 0) {
++                int i = e.findPointerIndex(freeId);
++                if (a == MotionEvent.ACTION_MOVE && i >= 0) {
++                    listener.freeFinger(1, e.getX(i), e.getY(i), e.getEventTime());
++                } else if ((a == MotionEvent.ACTION_POINTER_UP || a == MotionEvent.ACTION_UP) && e.getPointerId(idx) == freeId) {
++                    listener.freeFinger(2, e.getX(idx), e.getY(idx), e.getEventTime());
++                    freeId = -1;
++                    if (a == MotionEvent.ACTION_POINTER_UP) return true;
++                } else if (a == MotionEvent.ACTION_CANCEL) {
++                    freeId = -1;
++                }
++            }
++        }
++        return super.dispatchTouchEvent(e);
++    }
++
++    private boolean onChild(float x, float y) {
++        for (int i = 0; i < getChildCount(); i++) {
++            View v = getChildAt(i);
++            if (v.getVisibility() == VISIBLE && x >= v.getLeft() && x < v.getRight() && y >= v.getTop() && y < v.getBottom()) return true;
++        }
++        return false;
++    }
++
+     /** Lets go of every key and button that is down. */
+     public void releaseAll() {
+         for (Ctl k : ctls) {
+@@ -512,12 +564,17 @@ public class GamePadView extends FrameLayout {
+                 case MotionEvent.ACTION_DOWN:
+                     if (downAction == null) {
+                         downAction = k.action;
+-                        bg.setColor(0x66FFFFFF);
++                        bg.setColor(k.toggle ? 0x99FFD54F : 0x66FFFFFF); // a latched toggle stays lit
+                         press(downAction, true);
+                         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
++                    } else if (k.toggle) {
++                        release(); // second tap lets go
++                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                     }
+                     break;
+                 case MotionEvent.ACTION_UP:
++                    if (!k.toggle) release();
++                    break;
+                 case MotionEvent.ACTION_CANCEL:
+                     release();
+                     break;
+diff --git a/app/src/main/java/com/solinear/stream/StreamControls.java b/app/src/main/java/com/solinear/stream/StreamControls.java
+index 0e61dec3..e0ecae10 100644
+--- a/app/src/main/java/com/solinear/stream/StreamControls.java
++++ b/app/src/main/java/com/solinear/stream/StreamControls.java
+@@ -87,6 +87,7 @@ public class StreamControls {
+             public void mouseButton(byte b, boolean down) { if (down) conn.sendMouseButtonDown(b); else conn.sendMouseButtonUp(b); }
+             public void scroll(int notches) { conn.sendMouseHighResScroll((short) (notches * 120)); }
+             public void mouseMove(short dx, short dy) { conn.sendMouseMove(dx, dy); }
++            public void freeFinger(int phase, float x, float y, long time) { vp.padFinger(phase, x, y, time); }
+             public void close() { pad.setVisibility(View.GONE); }
+         });
+         pad.setVisibility(View.GONE);
+@@ -290,6 +291,13 @@ public class StreamControls {
+                 }));
+         panel.addView(toggle("Virtual mouse", null, sp.getBoolean("vmouse_on", true), vp::setMouseEnabled));
+         panel.addView(toggle("Gaming mode", "mouse captured for 3D games; drag = look around (no click), tap = click", false, vp::setGaming));
++        float[] speeds = {0.75f, 1.5f, 2.5f, 4f};
++        float cur = sp.getFloat(Viewport.LOOK_SPEED, 1.5f);
++        int si = 0;
++        for (int i = 1; i < speeds.length; i++) if (Math.abs(speeds[i] - cur) < Math.abs(speeds[si] - cur)) si = i;
++        panel.addView(section("Drag speed (gaming mode, mouse stick)"));
++        panel.addView(Sol.segmented(game, new String[]{"Slow", "Normal", "Fast", "Very fast"}, si,
++                i -> sp.edit().putFloat(Viewport.LOOK_SPEED, speeds[i]).apply()));
+         panel.addView(toggle("Lock zoom and position", "no accidental pinch or pan", false, vp::setViewLocked));
+ 
+         panel.addView(section("Keyboard"));
+diff --git a/app/src/main/java/com/solinear/stream/Viewport.java b/app/src/main/java/com/solinear/stream/Viewport.java
+index b5914ccb..d08c08d7 100644
+--- a/app/src/main/java/com/solinear/stream/Viewport.java
++++ b/app/src/main/java/com/solinear/stream/Viewport.java
+@@ -277,26 +277,12 @@ public class Viewport {
+         int a = e.getActionMasked(), idx = e.getActionIndex();
+         if ((a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) && lookId < 0) {
+             lookId = e.getPointerId(idx);
+-            lookX = e.getX(idx); lookY = e.getY(idx);
+-            lookMoved = 0; fracX = fracY = 0;
+-            lookDown = e.getEventTime();
+-            lookSpeed = sp.getFloat(LOOK_SPEED, 1.5f);
++            lookAt(0, e.getX(idx), e.getY(idx), e.getEventTime());
+         } else if (a == MotionEvent.ACTION_MOVE && lookId >= 0) {
+             int i = e.findPointerIndex(lookId);
+-            if (i >= 0) {
+-                float dx = e.getX(i) - lookX, dy = e.getY(i) - lookY;
+-                lookX = e.getX(i); lookY = e.getY(i);
+-                lookMoved += Math.abs(dx) + Math.abs(dy);
+-                fracX += dx / dp * lookSpeed; fracY += dy / dp * lookSpeed; // keep the fractions: slow drags still move
+-                short mx = (short) fracX, my = (short) fracY;
+-                fracX -= mx; fracY -= my;
+-                if (mx != 0 || my != 0) conn.sendMouseMove(mx, my);
+-            }
++            if (i >= 0) lookAt(1, e.getX(i), e.getY(i), e.getEventTime());
+         } else if ((a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_POINTER_UP) && e.getPointerId(idx) == lookId) {
+-            if (e.getEventTime() - lookDown < 250 && lookMoved < 10 * dp) {
+-                conn.sendMouseButtonDown((byte) 1);
+-                conn.sendMouseButtonUp((byte) 1);
+-            }
++            lookAt(2, e.getX(idx), e.getY(idx), e.getEventTime());
+             lookId = -1;
+         } else if (a == MotionEvent.ACTION_CANCEL) {
+             lookId = -1;
+@@ -304,6 +290,34 @@ public class Viewport {
+         return true;
+     }
+ 
++    /**
++     * A look finger the game pad caught (a second finger while one is on a stick or button): phase 0 down, 1 move,
++     * 2 up. Only in gaming mode; otherwise a finger on the picture next to the pad does nothing.
++     */
++    public void padFinger(int phase, float x, float y, long time) {
++        if (gaming) lookAt(phase, x, y, time);
++    }
++
++    private void lookAt(int phase, float x, float y, long time) {
++        if (phase == 0) {
++            lookX = x; lookY = y;
++            lookMoved = 0; fracX = fracY = 0;
++            lookDown = time;
++            lookSpeed = sp.getFloat(LOOK_SPEED, 1.5f);
++        } else if (phase == 1) {
++            float dx = x - lookX, dy = y - lookY;
++            lookX = x; lookY = y;
++            lookMoved += Math.abs(dx) + Math.abs(dy);
++            fracX += dx / dp * lookSpeed; fracY += dy / dp * lookSpeed; // keep the fractions: slow drags still move
++            short mx = (short) fracX, my = (short) fracY;
++            fracX -= mx; fracY -= my;
++            if (mx != 0 || my != 0) conn.sendMouseMove(mx, my);
++        } else if (phase == 2 && time - lookDown < 250 && lookMoved < 10 * dp) {
++            conn.sendMouseButtonDown((byte) 1);
++            conn.sendMouseButtonUp((byte) 1);
++        }
++    }
++
+     private void rightClick(float[] c) {
+         float s = scale();
+         conn.sendMousePosition((short) Math.round(Math.min(Math.max((c[0] - ox) / s, 0), hw - 1)),
+-- 
+2.51.1.windows.1
+
