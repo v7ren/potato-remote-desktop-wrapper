@@ -53,6 +53,7 @@ fn main() {
         Ok(h) => Arc::new(h),
         Err(e) => Arc::new(net::Stub(e)),
     };
+    perms::heal_after_update(); // before hosting starts, so macOS asks this build afresh
     let app = App::new(net);
     let exit = app.clone();
     let setup = app.clone();
