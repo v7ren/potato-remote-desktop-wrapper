@@ -1,0 +1,665 @@
+<title>Solinear Phone Controls</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Inter:wght@400;500;600&display=swap">
+<style>
+/* Layout: the phone (live mock) on the left, what the host receives + how each control works on the right. */
+:root {
+  --bg: #0a0a0a; --surface: #111; --well: #050505; --line: #2a2a2a; --faint: #666; --dim: #999; --ink: #ececec;
+  --red: #e0262e; --kb: #17172a; --key: #24243a; --keyon: #000; --orange: #ff8a5c;
+  --mono: "JetBrains Mono", ui-monospace, Consolas, monospace; --sans: Inter, system-ui, sans-serif;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { background: var(--bg); color: var(--ink); font-family: var(--sans); padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 20px; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.wrap { max-width: 1180px; margin: 0 auto; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 32px; align-items: start; }
+@media (max-width: 860px) { .wrap { grid-template-columns: minmax(0, 1fr); } }
+.kicker { font: 11px var(--mono); letter-spacing: .14em; color: var(--faint); text-transform: uppercase; }
+h1 { font: 600 26px var(--mono); letter-spacing: .04em; margin: 6px 0 4px; text-wrap: balance; }
+h1::after { content: "."; color: var(--red); }
+.lede { color: var(--dim); font-size: 14px; line-height: 1.55; max-width: 62ch; margin: 0 0 18px; }
+
+/* ---- the phone ---- */
+.stage { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.phone { position: relative; width: min(340px, 100%); aspect-ratio: 9 / 19.5; background: #000; border: 10px solid #1b1b1b; border-radius: 34px; overflow: hidden; touch-action: none; user-select: none; transition: width .35s ease, aspect-ratio .35s ease; }
+.phone.land { width: min(700px, 100%); aspect-ratio: 19.5 / 9; }
+.screen { position: absolute; inset: 0; overflow: hidden; }
+.host { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0; background: linear-gradient(135deg, #1d2b3a, #2b1d33); }
+.phonebar { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.chip { font: 11px var(--mono); letter-spacing: .06em; padding: 7px 12px; border: 1px solid var(--line); background: var(--surface); color: var(--dim); }
+.chip:hover { color: #fff; border-color: #444; }
+.chip[aria-pressed="true"] { background: var(--ink); color: #000; border-color: var(--ink); }
+
+/* fake host desktop (host pixels) */
+.win { position: absolute; background: #1c1c22; border: 2px solid #33333d; border-radius: 10px; overflow: hidden; }
+.win .tb { height: 44px; background: #26262e; display: flex; align-items: center; padding: 0 18px; font: 22px var(--sans); color: #bbb; gap: 14px; }
+.win .tb i { width: 14px; height: 14px; border-radius: 50%; background: #555; display: inline-block; }
+.line { height: 18px; margin: 22px 26px 0; background: #2f2f3a; border-radius: 9px; }
+.icon { position: absolute; width: 96px; text-align: center; font: 20px var(--sans); color: #ddd; }
+.icon b { display: block; width: 72px; height: 72px; margin: 0 auto 8px; border-radius: 14px; background: #3a4a66; }
+.taskbar { position: absolute; left: 0; right: 0; bottom: 0; height: 64px; background: #0e0e12; display: flex; align-items: center; justify-content: center; gap: 22px; }
+.taskbar span { width: 40px; height: 40px; border-radius: 10px; background: #2c2c36; }
+.cursor { position: absolute; width: 0; height: 0; pointer-events: none; z-index: 5; }
+.cursor svg { position: absolute; left: -3px; top: -2px; width: 40px; height: 54px; filter: drop-shadow(0 2px 3px rgba(0,0,0,.6)); }
+.ripple { position: absolute; width: 80px; height: 80px; margin: -40px 0 0 -40px; border-radius: 50%; border: 4px solid #fff; pointer-events: none; animation: rip .45s ease-out forwards; z-index: 4; }
+.ripple.right { border-color: var(--red); }
+@keyframes rip { from { transform: scale(.3); opacity: 1; } to { transform: scale(1.2); opacity: 0; } }
+
+/* ---- ring mouse (phone pixels) ---- */
+.mouse { position: absolute; width: 150px; height: 150px; z-index: 10; }
+.mouse .part { position: absolute; background: rgba(205,205,205,.86); border: 2px solid rgba(40,40,40,.8); box-shadow: 0 0 0 2px rgba(0,0,0,.35); touch-action: none; }
+.mouse .part:active, .mouse .part.on { background: rgba(255,255,255,.95); }
+.pad { left: 45px; top: 45px; width: 60px; height: 60px; border-radius: 50%; }
+.arc { top: 22px; width: 34px; height: 106px; }
+.arc.l { left: 4px; border-radius: 34px 10px 10px 34px / 60px 14px 14px 60px; }
+.arc.r { right: 4px; border-radius: 10px 34px 34px 10px / 14px 60px 60px 14px; }
+.wheel { left: 61px; top: 4px; width: 28px; height: 28px; border-radius: 50%; }
+.menu { left: 61px; bottom: 4px; width: 28px; height: 28px; border-radius: 50%; background-image: repeating-linear-gradient(#888 0 2px, transparent 2px 5px) !important; background-size: 14px 14px !important; background-position: center !important; background-repeat: no-repeat !important; }
+.mini { position: absolute; right: -6px; top: -4px; width: 26px; height: 26px; border-radius: 50%; border: 2px solid #777; background: rgba(0,0,0,.55); color: #ccc; font: 14px var(--mono); line-height: 20px; z-index: 2; }
+.mouse.locked .pad { outline: 2px dashed var(--red); outline-offset: 3px; }
+.mousedot { position: absolute; width: 46px; height: 46px; border-radius: 50%; background: rgba(15,15,15,.88); border: 1px solid #333; display: grid; place-items: center; z-index: 10; }
+.mousedot svg { width: 24px; height: 24px; }
+.scrollring { position: absolute; inset: -6px; pointer-events: none; }
+.scrollring i { position: absolute; width: 9px; height: 9px; margin: -4.5px; border-radius: 50%; background: #ddd; }
+.scrollring i:nth-child(odd) { background: #888; }
+.scrollring .glow { width: 34px; height: 34px; margin: -17px; background: radial-gradient(circle, rgba(224,38,46,.95), rgba(224,38,46,0) 70%) !important; }
+.mouse.scrolling .part { opacity: 0; pointer-events: none; }
+.mouse.scrolling .wheel { opacity: 1; pointer-events: auto; background: rgba(224,38,46,.9); }
+
+/* ---- floating buttons ---- */
+.fab { position: absolute; right: 12px; width: 50px; height: 50px; border-radius: 50%; background: rgba(15,15,15,.9); border: 1px solid #333; display: grid; place-items: center; z-index: 12; }
+.fab svg { width: 24px; height: 24px; }
+.kbfab { bottom: calc(14px + env(safe-area-inset-bottom, 0px)); }
+.lockbtn { top: 40%; width: 40px; height: 40px; right: 10px; }
+.lockbtn[aria-pressed="true"] { border-color: var(--red); }
+
+/* ---- custom keyboard (never the phone's own) ---- */
+.kb { position: absolute; left: 0; right: 0; bottom: 0; background: var(--kb); padding: 6px; z-index: 20; display: flex; flex-direction: column; gap: 5px; transform: translateY(100%); transition: transform .22s ease; }
+.kb.open { transform: none; }
+.row { display: grid; gap: 5px; }
+.k { background: var(--key); border-radius: 6px; min-height: 34px; font: 600 12px var(--mono); color: #fff; display: grid; place-items: center; padding: 0 2px; }
+.k:active { background: #3a3a56; }
+.k.mod[aria-pressed="true"] { background: var(--keyon); outline: 1px solid #555; }
+.k.more[aria-pressed="true"] { background: linear-gradient(var(--orange), #ff6e6e); }
+.k.wide { grid-column: span 2; }
+.k.blank { visibility: hidden; }
+.land .k { min-height: 26px; font-size: 11px; }
+.k.down { background: #4a4a6e; }
+.kb.sys > .row:not(.bar) .k { background: #3b3b3f; border-radius: 8px; font: 500 15px var(--sans); text-transform: none; }
+.kb.sys { background: linear-gradient(var(--kb) 0 46px, #2a2a2e 46px); }
+
+/* ---- bottom menu ---- */
+.sheet { position: absolute; left: 0; right: 0; bottom: 0; max-height: 78%; overflow-y: auto; background: rgba(8,8,8,.97); border-top: 1px solid var(--line); z-index: 30; padding: 10px 14px 18px; transform: translateY(105%); transition: transform .22s ease; }
+.sheet.open { transform: none; }
+.sheet .grab { display: block; margin: 0 auto 8px; width: 40px; height: 4px; border-radius: 2px; background: #444; }
+.grid5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px 4px; }
+.act { display: flex; flex-direction: column; align-items: center; gap: 4px; font: 10px var(--mono); color: #ddd; text-align: center; }
+.act b { width: 36px; height: 36px; border: 1px solid #333; border-radius: 10px; display: grid; place-items: center; font: 600 13px var(--mono); }
+.act.danger b { border-color: var(--red); color: var(--red); }
+.sec { font: 10px var(--mono); letter-spacing: .12em; color: var(--faint); text-transform: uppercase; margin: 14px 0 6px; }
+.seg { display: grid; grid-auto-flow: column; gap: 6px; }
+.seg button { border: 1px solid var(--line); padding: 7px 4px; font: 11px var(--mono); color: var(--dim); }
+.seg button[aria-pressed="true"] { border-color: var(--ink); color: #fff; }
+.toggle { display: flex; justify-content: space-between; align-items: center; font-size: 13px; padding: 6px 0; }
+.sw { width: 38px; height: 20px; border-radius: 10px; background: #222; border: 1px solid #333; position: relative; }
+.sw::after { content: ""; position: absolute; left: 2px; top: 2px; width: 14px; height: 14px; border-radius: 50%; background: #666; transition: transform .15s; }
+.sw[aria-checked="true"] { background: var(--ink); }
+.sw[aria-checked="true"]::after { transform: translateX(18px); background: #000; }
+
+/* ---- right column ---- */
+.panel { border: 1px solid var(--line); background: var(--surface); padding: 16px; min-width: 0; }
+.log { font: 12px/1.6 var(--mono); color: var(--dim); height: 190px; overflow-y: auto; background: var(--well); border: 1px solid #1d1d1d; padding: 10px 12px; margin-top: 8px; }
+.log b { color: #fff; font-weight: 600; }
+.log .t { color: var(--faint); }
+.how { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-top: 16px; }
+.how div { border: 1px solid #1f1f1f; padding: 12px 14px; background: var(--well); min-width: 0; }
+.how h3 { margin: 0 0 4px; font: 600 12px var(--mono); letter-spacing: .06em; }
+.how p { margin: 0; font-size: 13px; line-height: 1.5; color: var(--dim); }
+.note { font: 11px var(--mono); color: var(--faint); margin-top: 10px; }
+
+.hint { color: var(--faint); font-size: 11px; }
+.sheethead { position: sticky; top: -10px; display: flex; align-items: center; justify-content: center; background: rgba(8,8,8,.97); margin: -10px -14px 8px; padding: 8px 14px; z-index: 1; }
+.grabbtn { padding: 8px 30px; }
+.grabbtn .grab { margin: 0; }
+.sheetx { position: absolute; right: 10px; font: 11px var(--mono); color: var(--dim); border: 1px solid var(--line); padding: 5px 9px; }
+.sheetx:hover { color: #fff; }
+.toggle span { padding-right: 10px; }
+.stats { position: absolute; left: 8px; top: 8px; z-index: 9; font: 10px var(--mono); color: #9f9; background: rgba(0,0,0,.6); padding: 3px 6px; }
+.gamepad { position: absolute; left: 0; right: 0; bottom: 0; height: 42%; z-index: 15; pointer-events: none; }
+.gamepad > * { pointer-events: auto; }
+.stick { position: absolute; left: 18px; bottom: 22px; width: 110px; height: 110px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35); background: rgba(0,0,0,.25); touch-action: none; }
+.stick i { position: absolute; left: 35px; top: 35px; width: 40px; height: 40px; border-radius: 50%; background: rgba(255,255,255,.55); }
+.abxy { position: absolute; right: 70px; bottom: 22px; display: grid; grid-template-columns: repeat(2, 46px); gap: 8px; }
+.abxy button { width: 46px; height: 46px; border-radius: 50%; border: 2px solid rgba(255,255,255,.4); background: rgba(0,0,0,.35); color: #fff; font: 600 14px var(--mono); }
+.padx { position: absolute; right: 70px; bottom: 140px; width: 28px; height: 28px; border-radius: 50%; border: 1px solid #555; background: rgba(0,0,0,.6); color: #ccc; }
+.screen.black .host::after { content: "host screen is blacked out for people at the host · you still see it"; position: absolute; right: 30px; top: 20px; font: 22px var(--mono); color: #f88; }
+.screen.nowall .host { background: #111; }
+@media (prefers-reduced-motion: reduce) { .phone, .kb, .sheet, .sw::after { transition: none; } .ripple { animation-duration: .01s; } }
+</style>
+
+<div class="wrap">
+  <div class="stage">
+    <div class="phone" id="phone" aria-label="Phone mock">
+      <div class="screen" id="screen">
+        <div class="host" id="host">
+          <div class="icon" style="left:40px;top:40px"><b></b>Projects</div>
+          <div class="icon" style="left:40px;top:180px"><b style="background:#5a3a3a"></b>Recycle</div>
+          <div class="win" style="left:260px;top:90px;width:900px;height:620px"><div class="tb"><i></i><i></i><i></i>notes.txt — Editor</div>
+            <div class="line" style="width:70%"></div><div class="line" style="width:52%"></div><div class="line" style="width:80%"></div><div class="line" style="width:40%"></div><div class="line" style="width:66%"></div><div class="line" style="width:58%"></div></div>
+          <div class="win" style="left:1080px;top:300px;width:760px;height:560px"><div class="tb"><i></i><i></i><i></i>Downloads</div>
+            <div class="line" style="width:60%"></div><div class="line" style="width:74%"></div><div class="line" style="width:48%"></div><div class="line" style="width:62%"></div></div>
+          <div class="taskbar"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+          <div class="cursor" id="cursor"><svg viewBox="0 0 20 27"><path d="M1 1v21l5.5-5 3.6 8.2 3.3-1.4-3.5-8.1H17z" fill="#fff" stroke="#000" stroke-width="1.4"/></svg></div>
+        </div>
+
+        <div class="mouse" id="mouse">
+          <div class="scrollring" id="scrollring" hidden></div>
+          <div class="part arc l" id="lbtn" title="Left click · hold and drag to drag"></div>
+          <div class="part arc r" id="rbtn" title="Right click · hold and drag"></div>
+          <div class="part wheel" id="wheel" title="Hold, then circle around to scroll"></div>
+          <div class="part pad" id="pad" title="Drag to move the mouse"></div>
+          <div class="part menu" id="menuBtn" title="Menu"></div>
+          <button class="mini" id="miniBtn" aria-label="Shrink the mouse">×</button>
+        </div>
+        <button class="mousedot" id="mousedot" hidden aria-label="Show the mouse"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8"><rect x="6" y="3" width="12" height="18" rx="6" transform="rotate(-35 12 12)"/><path d="M11 9l2 2"/></svg></button>
+
+        <button class="fab lockbtn" id="lockBtn" aria-pressed="false" aria-label="Pin the mouse in place"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8"><rect x="5" y="11" width="14" height="10" rx="2"/><path id="shackle" d="M8 11V7a4 4 0 0 1 8 0"/></svg></button>
+        <button class="fab kbfab" id="kbFab" aria-label="Keyboard"><svg viewBox="0 0 24 24" fill="#fff"><circle cx="4" cy="9" r="1.3"/><circle cx="8" cy="9" r="1.3"/><circle cx="12" cy="9" r="1.3"/><circle cx="16" cy="9" r="1.3"/><circle cx="20" cy="9" r="1.3"/><circle cx="6" cy="13" r="1.3"/><circle cx="10" cy="13" r="1.3"/><circle cx="14" cy="13" r="1.3"/><circle cx="18" cy="13" r="1.3"/><rect x="7" y="16" width="10" height="2" rx="1"/></svg></button>
+
+        <div class="kb" id="kb" aria-label="Solinear keyboard"></div>
+
+        <div class="sheet" id="sheet" aria-label="Menu">
+          <div class="sheethead"><button class="grabbtn" id="sheetGrab" aria-label="Close the menu"><span class="grab"></span></button><button class="sheetx" id="sheetClose">✕ CLOSE</button></div>
+          <div class="grid5">
+            <button class="act danger" data-act="End session"><b>✕</b>Quit</button>
+            <button class="act" id="screenAct"><b>⇄</b>Screen 1</button>
+            <button class="act" id="recAct"><b>●</b>Record</button>
+            <button class="act" data-act="Screenshot saved to the phone's Photos"><b>▢</b>Screenshot</button>
+            <button class="act" id="soundAct"><b>♪</b>Sound on</button>
+            <button class="act" data-act="Show desktop (Win+D)"><b>▭</b>Desktop</button>
+            <button class="act" data-act="Lock the host (Win+L)"><b>⊡</b>Lock</button>
+            <button class="act" id="rotAct"><b>⟳</b>Rotate: auto</button>
+            <button class="act danger" data-act="Shut down the host (asks first)"><b>⏻</b>Shut down</button>
+            <button class="act danger" data-act="Restart the host (asks first)"><b>↻</b>Restart</button>
+            <button class="act" data-act="Open Settings on the host (Control Panel / System Settings)"><b>⚙</b>Settings</button>
+            <button class="act" data-act="Open Task Manager on the host (Activity Monitor on a Mac)"><b>▤</b>Task Mgr</button>
+            <button class="act" data-act="Open File Explorer on the host (Finder on a Mac)"><b>▦</b>Files</button>
+            <button class="act" data-act="Send files to the host…"><b>⇪</b>Send files</button>
+            <button class="act" data-act="Ctrl+Alt+Del (unlock the host / sign-in screen)"><b>⌘</b>C+A+Del</button>
+          </div>
+          <div class="sec">Mouse</div>
+          <div class="seg" data-group="mode" id="modeSeg"><button aria-pressed="true" data-mode="cursor">Cursor</button><button aria-pressed="false" data-mode="touch">Touch</button></div>
+          <div class="toggle"><span>Virtual mouse</span><button class="sw" id="vmSw" role="switch" aria-checked="true" aria-label="Virtual mouse"></button></div>
+          <div class="toggle"><span>Gaming mode <small class="hint">(mouse captured for 3D games, drag = look around)</small></span><button class="sw" id="gameSw" role="switch" aria-checked="false" aria-label="Gaming mode"></button></div>
+          <div class="toggle"><span>Lock zoom and position <small class="hint">(no accidental pinch or pan)</small></span><button class="sw" id="lockViewSw" role="switch" aria-checked="false" aria-label="Lock zoom and position"></button></div>
+          <div class="sec">Keyboard</div>
+          <div class="grid5">
+            <button class="act" id="kbAct"><b>⌨</b>Keyboard</button>
+            <button class="act" data-act="Custom keyboard: your saved keys and combos"><b>✎</b>Custom</button>
+            <button class="act" id="padAct"><b>✚</b>Game pad</button>
+          </div>
+          <div class="sec">Picture</div>
+          <div class="seg" data-group="quality"><button aria-pressed="false">Smooth</button><button aria-pressed="true">Auto</button><button aria-pressed="false">Sharp</button></div>
+          <div class="seg" data-group="res" style="margin-top:6px"><button aria-pressed="true">Phone</button><button aria-pressed="false">1080p</button><button aria-pressed="false">1440p</button><button aria-pressed="false">4K</button></div>
+          <div class="seg" data-group="fps" style="margin-top:6px"><button aria-pressed="false">30 fps</button><button aria-pressed="true">60 fps</button><button aria-pressed="false">120 fps</button></div>
+          <div class="toggle"><span>Show stream stats</span><button class="sw" id="statsSw" role="switch" aria-checked="false" aria-label="Show stream stats"></button></div>
+          <div class="toggle"><span>Hide the host's wallpaper <small class="hint">(faster on slow networks)</small></span><button class="sw" id="wallSw" role="switch" aria-checked="false" aria-label="Hide the host's wallpaper"></button></div>
+          <div class="sec">Privacy</div>
+          <div class="toggle"><span>Black out the host's screen <small class="hint">(people at the host see nothing)</small></span><button class="sw" id="blackSw" role="switch" aria-checked="false" aria-label="Black out the host's screen"></button></div>
+        </div>
+        <div class="stats" id="stats" hidden>60 fps · 18 ms · 14.2 Mbps · Direct</div>
+        <div class="gamepad" id="gamepad" hidden>
+          <div class="stick" id="stick"><i id="knob"></i></div>
+          <div class="abxy"><button data-k="Space">A</button><button data-k="E">B</button><button data-k="R">X</button><button data-k="F">Y</button></div>
+          <button class="padx" id="padClose" aria-label="Close the game pad">✕</button>
+        </div>
+      </div>
+    </div>
+    <div class="phonebar">
+      <button class="chip" id="rotateDev" aria-pressed="false">ROTATE THE PHONE</button>
+      <button class="chip" id="zoomOut">− ZOOM</button>
+      <button class="chip" id="zoomIn">+ ZOOM</button>
+      <button class="chip" id="zoomFit">FIT</button>
+    </div>
+    <div class="phonebar">
+      <button class="chip" id="tryMenu">OPEN THE MENU</button>
+      <button class="chip" id="tryKb">OPEN THE KEYBOARD</button>
+      <button class="chip" id="tryPad">OPEN THE GAME PAD</button>
+    </div>
+    <p class="note" style="max-width:340px;text-align:center">On the phone the menu opens from the striped dot at the bottom of the grey mouse.</p>
+  </div>
+
+  <div>
+    <div class="kicker">Mock · Android stream screen</div>
+    <h1>SOLINEAR PHONE CONTROLS</h1>
+    <p class="lede">Try it with a mouse or a finger. Everything below the phone is what the host computer would receive. Nothing here connects to a real computer.</p>
+    <div class="panel">
+      <div class="kicker">Sent to the host</div>
+      <div class="log" id="log" aria-live="polite"></div>
+    </div>
+    <div class="how">
+      <div><h3>MOVE · CENTRE PAD</h3><p>Drag the big centre circle. The whole mouse moves like a real mouse. The pointer's tip is fixed to the mouse's top-left corner and always moves with it.</p></div>
+      <div><h3>CLICK · SIDE ARCS</h3><p>Tap left or right to click. Hold an arc and drag to drag with that button held, for selecting text or moving windows.</p></div>
+      <div><h3>SCROLL · TOP DOT</h3><p>Hold the top dot: the mouse turns into a ring of dots. Circle clockwise to scroll down, anticlockwise to scroll up.</p></div>
+      <div><h3>MENU · BOTTOM DOT</h3><p>Quit, switch screen, record, screenshot, sound, show desktop, lock, rotate (auto, upright or sideways), shut down, restart, the host's Settings, Task Manager and Files, send files, Ctrl+Alt+Del. Then the mouse (Cursor or Touch, gaming mode, lock zoom), keyboards (keyboard, custom, game pad), picture (quality, resolution, fps, stats, hide wallpaper) and privacy (black out the host's screen).</p></div>
+      <div><h3>SHRINK · ×</h3><p>Shrinks the mouse to a small circle docked at the left or right edge of the phone. It stays there and doesn't follow the pointer; drag it along the edge or across to the other side. Tap it to bring the mouse back. While it's shrunk (or turned off), the screen works like Moonlight: one-finger tap = left click, drag = pointer follows, two-finger tap = right click, two-finger swipe = scroll, pinch = zoom, three-finger tap = keyboard. In this mock: Shift+click = two fingers, Alt+click = three, Shift+wheel = two-finger swipe.</p></div>
+      <div><h3>KEYBOARD · ONE BUTTON</h3><p>The only floating button. It opens your phone's keyboard for normal typing, with Solinear's bar on top. Touch any key on the bar and it swaps to Solinear's keyboard, where keys work like a real keyboard: tap Ctrl and it stays held through every key (Ctrl+A, then Ctrl+C) until you tap it again or ✕ closes the keyboard. Once every special key is let go, the phone keyboard comes back (⌨ also goes back). ••• shows F-keys, arrows and symbols.</p></div>
+      <div><h3>ZOOM · PINCH</h3><p>Pinch the picture to zoom in and out (here: mouse wheel or the buttons). While zoomed, pushing the mouse against an edge slides the picture the other way: drag right and the picture moves left, so you see the host's right side.</p></div>
+      <div><h3>ROTATION · FOLLOWS THE PHONE</h3><p>Opens the way the phone is held. Upright shows the host's screen in the middle; turning the phone goes full-width.</p></div>
+    </div>
+    <p class="note">Lock (padlock) pins the mouse so it can't be dragged by accident.</p>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const phone = $("phone"), screen = $("screen"), host = $("host"), cur = $("cursor"), mouse = $("mouse");
+  const HW = 1920, HH = 1080;
+  const st = { cx: 700, cy: 420, zoom: 1, fit: 1, ox: 0, oy: 0, mode: "cursor", locked: false, mods: new Set(), page: "abc" };
+
+  // ---------- log ----------
+  const logEl = $("log");
+  function log(what, detail) {
+    const d = new Date(), t = d.toTimeString().slice(0, 8);
+    const row = document.createElement("div");
+    row.innerHTML = `<span class="t">${t}</span> <b></b> <span></span>`;
+    row.children[1].textContent = what; row.children[2].textContent = detail || "";
+    logEl.prepend(row);
+    while (logEl.children.length > 60) logEl.lastChild.remove();
+  }
+
+  // ---------- layout: fit the host into the screen, zoom around a point ----------
+  // How far the picture may slide. The grey mouse hangs below-right of the pointer, so the picture may slide
+  // up to a mouse's width past its right and bottom edges: the pointer can then reach the host's last pixel
+  // with the whole mouse still on the phone.
+  const SLACK = 170;
+  function bounds() {
+    const w = screen.clientWidth, h = screen.clientHeight, s = scale(), W = HW * s, H = HH * s;
+    const x0 = W < w ? (w - W) / 2 : 0, y0 = H < h ? (h - H) / 2 : 0;
+    return { w, h, x0, y0, minX: Math.min(0, w - W) - SLACK, maxX: x0, minY: Math.min(0, h - H) - SLACK, maxY: y0 };
+  }
+  function apply() {
+    const b = bounds();
+    st.ox = Math.min(Math.max(st.ox, b.minX), b.maxX); st.oy = Math.min(Math.max(st.oy, b.minY), b.maxY);
+    host.style.transform = `translate(${st.ox}px, ${st.oy}px) scale(${scale()})`;
+    place();
+  }
+  function layout() {
+    const w = screen.clientWidth, h = screen.clientHeight;
+    st.fit = Math.min(w / HW, h / HH);
+    if (st.zoom <= 1.001) { const b = bounds(); st.ox = b.x0; st.oy = b.y0; }
+    apply();
+    follow();
+  }
+  const scale = () => st.fit * st.zoom;
+  const toScreen = (x, y) => [st.ox + x * scale(), st.oy + y * scale()];
+
+  // the pointer's tip is fixed to the mouse's top-left corner: wherever the mouse goes, the pointer goes
+  const TIP_X = 2, TIP_Y = 4;
+  function place() {
+    cur.style.left = st.cx + "px"; cur.style.top = st.cy + "px";
+    const [sx, sy] = toScreen(st.cx, st.cy);
+    const w = screen.clientWidth, h = screen.clientHeight;
+    const mx = sx - TIP_X, my = sy - TIP_Y; // never clamped on its own: it would come loose from the pointer
+    mouse.style.left = mx + "px"; mouse.style.top = my + "px";
+    placeDot();
+  }
+  // while zoomed, keep the pointer on screen
+  // the picture slides the other way when the mouse reaches an edge: drag right and the picture moves left,
+  // so you see more of the host's right side (whenever the picture is bigger than the phone, i.e. zoomed)
+  function follow() {
+    if (st.viewLocked) return;
+    const b = bounds(), m = 16;
+    // not zoomed: the picture rests centred and slides only as far as the mouse needs, then slides back
+    if (st.zoom <= 1.001) { st.ox = b.x0; st.oy = b.y0; }
+    const [sx, sy] = toScreen(st.cx, st.cy);
+    const right = sx - TIP_X + 150, bottom = sy - TIP_Y + 150; // the whole grey mouse stays on the phone
+    if (sx < m) st.ox += m - sx; else if (right > b.w - m) st.ox -= right - (b.w - m);
+    if (sy < m) st.oy += m - sy; else if (bottom > b.h - m) st.oy -= bottom - (b.h - m);
+    apply();
+  }
+  function moveBy(dx, dy) {
+    st.cx = Math.min(Math.max(st.cx + dx / scale(), 0), HW - 1);
+    st.cy = Math.min(Math.max(st.cy + dy / scale(), 0), HH - 1);
+    follow(); // first slide the picture...
+    // ...and only where it can't slide further (its own edge), keep the centre pad on the phone
+    const [sx, sy] = toScreen(st.cx, st.cy), w = screen.clientWidth, h = screen.clientHeight;
+    const px = sx - TIP_X + 75, py = sy - TIP_Y + 75;
+    if (px > w - 20) st.cx -= (px - (w - 20)) / scale();
+    if (py > h - 20) st.cy -= (py - (h - 20)) / scale();
+    place();
+  }
+  function ripple(right) {
+    const r = document.createElement("div");
+    r.className = "ripple" + (right ? " right" : "");
+    r.style.left = st.cx + "px"; r.style.top = st.cy + "px";
+    host.appendChild(r); setTimeout(() => r.remove(), 500);
+  }
+  const at = () => `at ${Math.round(st.cx)}, ${Math.round(st.cy)}`;
+
+  // ---------- drag helper ----------
+  function drag(el, { down, move, up }) {
+    el.addEventListener("pointerdown", (e) => {
+      e.preventDefault(); e.stopPropagation();
+      el.setPointerCapture(e.pointerId); el.classList.add("on");
+      let lx = e.clientX, ly = e.clientY, moved = 0;
+      down && down(e);
+      const mv = (ev) => { const dx = ev.clientX - lx, dy = ev.clientY - ly; lx = ev.clientX; ly = ev.clientY; moved += Math.abs(dx) + Math.abs(dy); move && move(dx, dy, ev); };
+      const end = (ev) => { el.removeEventListener("pointermove", mv); el.removeEventListener("pointerup", end); el.removeEventListener("pointercancel", end); el.classList.remove("on"); up && up(moved, ev); };
+      el.addEventListener("pointermove", mv); el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
+    });
+  }
+
+  // centre pad: moves the whole mouse (and the pointer with it)
+  let moveLogged = 0;
+  drag($("pad"), {
+    move: (dx, dy) => { if (st.locked) return; moveBy(dx, dy); if (Date.now() - moveLogged > 400) { moveLogged = Date.now(); log("Move", at()); } },
+    up: (moved) => { if (moved < 4) log("Tap on pad", "(nothing: drag to move)"); },
+  });
+
+  // side arcs: tap = click, hold + drag = drag with that button down
+  for (const [id, name, right] of [["lbtn", "Left", false], ["rbtn", "Right", true]]) {
+    let held = false, timer;
+    drag($(id), {
+      down: () => { held = false; timer = setTimeout(() => { held = true; log(`${name} button down`, at()); }, 220); },
+      move: (dx, dy) => { if (!held && Math.abs(dx) + Math.abs(dy) > 2) { clearTimeout(timer); held = true; log(`${name} button down`, at()); } if (held) moveBy(dx, dy); },
+      up: () => { clearTimeout(timer); if (held) log(`${name} button up`, at() + " (drag done)"); else { ripple(right); log(`${name} click`, at()); } },
+    });
+  }
+
+  // top dot: hold → ring of dots; circle around to scroll
+  const ring = $("scrollring");
+  for (let i = 0; i < 24; i++) { const d = document.createElement("i"); const a = (i / 24) * Math.PI * 2 - Math.PI / 2; d.style.left = 81 + Math.cos(a) * 78 + "px"; d.style.top = 81 + Math.sin(a) * 78 + "px"; ring.appendChild(d); }
+  const glow = document.createElement("i"); glow.className = "glow"; ring.appendChild(glow);
+  let lastAng = null, acc = 0, scrollTotal = 0;
+  const ang = (e) => { const r = mouse.getBoundingClientRect(); return Math.atan2(e.clientY - (r.top + 75), e.clientX - (r.left + 75)); };
+  function setGlow(a) { glow.style.left = 81 + Math.cos(a) * 78 + "px"; glow.style.top = 81 + Math.sin(a) * 78 + "px"; }
+  drag($("wheel"), {
+    down: (e) => { mouse.classList.add("scrolling"); ring.hidden = false; lastAng = -Math.PI / 2; setGlow(lastAng); acc = 0; scrollTotal = 0; },
+    move: (dx, dy, e) => {
+      const a = ang(e); let d = a - lastAng; if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI;
+      lastAng = a; setGlow(a); acc += d;
+      const step = Math.PI / 12; // 15° per notch
+      while (Math.abs(acc) >= step) { const down = acc > 0; acc -= down ? step : -step; scrollTotal += down ? 1 : -1; log(down ? "Scroll down 1" : "Scroll up 1", at()); }
+    },
+    up: () => { mouse.classList.remove("scrolling"); ring.hidden = true; if (!scrollTotal) log("Middle click", at()); },
+  });
+
+  // bottom dot: menu
+  $("menuBtn").addEventListener("pointerup", (e) => { e.stopPropagation(); openSheet(true); });
+  // ×: shrink to a dot
+  $("miniBtn").addEventListener("click", (e) => { e.stopPropagation(); mouse.hidden = true; $("mousedot").hidden = false; log("Mouse shrunk", "(tap the circle to bring it back)"); });
+  // the shrunk mouse docks to the left or right edge of the phone and stays there (it doesn't follow the
+  // pointer). Drag it up/down or across: on release it slides to the nearer side. A tap brings the mouse back.
+  const dotPos = { side: "right", y: 0.62 };
+  function placeDot() {
+    const d = $("mousedot"), w = screen.clientWidth, h = screen.clientHeight;
+    d.style.transition = d.dataset.dragging ? "none" : "left .2s ease, top .2s ease";
+    if (d.dataset.dragging) return;
+    d.style.left = (dotPos.side === "left" ? 4 : w - 50) + "px";
+    d.style.top = Math.min(Math.max(dotPos.y * h - 23, 8), h - 54) + "px";
+  }
+  {
+    const d = $("mousedot"); let sx0 = 0, sy0 = 0, l0 = 0, t0 = 0, moved = 0;
+    d.addEventListener("pointerdown", (e) => { e.stopPropagation(); d.setPointerCapture(e.pointerId); sx0 = e.clientX; sy0 = e.clientY; l0 = d.offsetLeft; t0 = d.offsetTop; moved = 0; d.dataset.dragging = "1"; d.style.transition = "none"; });
+    d.addEventListener("pointermove", (e) => { if (!d.hasPointerCapture(e.pointerId)) return; const dx = e.clientX - sx0, dy = e.clientY - sy0; moved = Math.abs(dx) + Math.abs(dy); d.style.left = l0 + dx + "px"; d.style.top = t0 + dy + "px"; });
+    d.addEventListener("pointerup", (e) => {
+      delete d.dataset.dragging;
+      if (moved < 6) { mouse.hidden = false; d.hidden = true; place(); log("Mouse back"); return; }
+      const w = screen.clientWidth, h = screen.clientHeight;
+      dotPos.side = d.offsetLeft + 23 < w / 2 ? "left" : "right"; dotPos.y = (d.offsetTop + 23) / h;
+      placeDot(); log("Mouse button docked " + dotPos.side);
+    });
+  }
+  // padlock: pin the mouse
+  $("lockBtn").addEventListener("click", () => { st.locked = !st.locked; $("lockBtn").setAttribute("aria-pressed", String(st.locked)); mouse.classList.toggle("locked", st.locked); $("shackle").setAttribute("d", st.locked ? "M8 11V7a4 4 0 0 1 8 0v4" : "M8 11V7a4 4 0 0 1 8 0"); log(st.locked ? "Mouse pinned" : "Mouse unpinned"); });
+
+  // ---------- screen: pinch / wheel zoom, pan, Touch mode taps ----------
+  const pts = new Map(); let pinch0 = null, panLast = null, tapStart = null;
+  function zoomAt(z, px, py) {
+    const old = scale(); st.zoom = Math.min(Math.max(z, 1), 4);
+    const s = scale(); const hx = (px - st.ox) / old, hy = (py - st.oy) / old;
+    st.ox = px - hx * s; st.oy = py - hy * s; layout();
+  }
+  // ---------- with the grey mouse shrunk or off: Moonlight's own touch gestures ----------
+  // 1 finger: tap = left click there, drag = the pointer follows the finger · 2 fingers: tap = right click,
+  // swipe together = scroll, pinch apart/together = zoom · 3 fingers: tap = keyboard
+  const gestures = () => mouse.hidden;
+  const g = { pts: new Map(), max: 0, start: null, moved: 0, last: null, mode: null, d0: 0, z0: 1, acc: 0 };
+  const rel = (e) => { const r = screen.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  const centre = () => { const v = [...g.pts.values()]; return [v.reduce((a, p) => a + p[0], 0) / v.length, v.reduce((a, p) => a + p[1], 0) / v.length]; };
+  const spread = () => { const v = [...g.pts.values()]; return v.length < 2 ? 0 : Math.hypot(v[0][0] - v[1][0], v[0][1] - v[1][1]); };
+  function pointAt(x, y) { st.cx = Math.min(Math.max((x - st.ox) / scale(), 0), HW - 1); st.cy = Math.min(Math.max((y - st.oy) / scale(), 0), HH - 1); place(); }
+  function gDown(e) {
+    screen.setPointerCapture(e.pointerId); g.pts.set(e.pointerId, rel(e));
+    if (g.pts.size === 1) { g.max = 1; g.moved = 0; g.mode = null; g.start = Date.now(); g.acc = 0; }
+    g.max = Math.max(g.max, g.pts.size); g.last = centre(); g.d0 = spread(); g.z0 = st.zoom;
+  }
+  function gMove(e) {
+    if (!g.pts.has(e.pointerId)) return;
+    g.pts.set(e.pointerId, rel(e));
+    const c = centre(); const dx = c[0] - g.last[0], dy = c[1] - g.last[1]; g.moved += Math.abs(dx) + Math.abs(dy); g.last = c;
+    if (g.pts.size === 1 && g.max === 1 && g.moved > 8) {
+      if (g.mode !== "move") { g.mode = "move"; log("Pointer follows the finger"); }
+      pointAt(c[0], c[1]);
+    } else if (g.pts.size === 2) {
+      const d = spread();
+      if (!g.mode || g.mode === "two") g.mode = Math.abs(d - g.d0) > 30 ? "pinch" : g.moved > 12 ? "scroll" : "two";
+      if (g.mode === "pinch" && !st.viewLocked) zoomAt(g.z0 * d / g.d0, c[0], c[1]);
+      if (g.mode === "scroll") { g.acc += dy; while (Math.abs(g.acc) >= 24) { const down = g.acc < 0; g.acc += down ? 24 : -24; log(down ? "Scroll down 1" : "Scroll up 1", "(two-finger swipe)"); } }
+    }
+  }
+  function gUp(e) {
+    if (!g.pts.has(e.pointerId)) return;
+    const p = g.pts.get(e.pointerId); g.pts.delete(e.pointerId);
+    if (g.pts.size) return;
+    const quick = Date.now() - g.start < 350 && g.moved < 14;
+    if (!quick) return;
+    if (g.max === 1) { pointAt(p[0], p[1]); ripple(false); log("Left click", at() + " (one-finger tap)"); }
+    else if (g.max === 2) { ripple(true); log("Right click", at() + " (two-finger tap)"); }
+    else { log("Keyboard", "(three-finger tap)"); openKb(); }
+  }
+  // the browser mock: a mouse is one finger, so Shift+click stands in for two fingers and Alt+click for three
+  screen.addEventListener("pointerdown", (e) => {
+    if (!gestures() || e.target.closest(".fab,.kb,.sheet,.mousedot,.gamepad")) return;
+    if (e.pointerType === "mouse" && (e.shiftKey || e.altKey)) {
+      e.stopImmediatePropagation();
+      const n = e.altKey ? 3 : 2; pointAt(...rel(e));
+      if (n === 2) { ripple(true); log("Right click", at() + " (two-finger tap)"); } else { log("Keyboard", "(three-finger tap)"); openKb(); }
+      return;
+    }
+    e.stopImmediatePropagation(); gDown(e);
+  }, true);
+  screen.addEventListener("pointermove", (e) => { if (gestures() && g.pts.has(e.pointerId)) { e.stopImmediatePropagation(); gMove(e); } }, true);
+  screen.addEventListener("pointerup", (e) => { if (g.pts.has(e.pointerId)) { e.stopImmediatePropagation(); gUp(e); } }, true);
+  screen.addEventListener("pointercancel", (e) => { g.pts.delete(e.pointerId); }, true);
+  screen.addEventListener("wheel", (e) => { if (gestures() && e.shiftKey) { e.preventDefault(); e.stopImmediatePropagation(); log(e.deltaY > 0 ? "Scroll down 1" : "Scroll up 1", "(two-finger swipe)"); } }, { capture: true, passive: false });
+
+  screen.addEventListener("pointerdown", (e) => {
+    if (e.target.closest(".mouse,.fab,.kb,.sheet,.mousedot")) return;
+    if ($("sheet").classList.contains("open")) { openSheet(false); return; }
+    screen.setPointerCapture(e.pointerId);
+    const r = screen.getBoundingClientRect(); pts.set(e.pointerId, [e.clientX - r.left, e.clientY - r.top]);
+    if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch0 = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), z: st.zoom }; }
+    else { panLast = [e.clientX, e.clientY]; tapStart = [e.clientX, e.clientY, Date.now()]; }
+  });
+  screen.addEventListener("pointermove", (e) => {
+    if (!pts.has(e.pointerId)) return;
+    const r = screen.getBoundingClientRect(); pts.set(e.pointerId, [e.clientX - r.left, e.clientY - r.top]);
+    if (pts.size === 2 && pinch0 && !st.viewLocked) { const [a, b] = [...pts.values()]; const d = Math.hypot(a[0] - b[0], a[1] - b[1]); zoomAt(pinch0.z * d / pinch0.d, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); return; }
+    if (panLast && $("gameSw").getAttribute("aria-checked") === "true") { const dx = e.clientX - panLast[0], dy = e.clientY - panLast[1]; if (Math.abs(dx) + Math.abs(dy) > 3 && Date.now() - (st.lookLog || 0) > 300) { st.lookLog = Date.now(); log("Look around", `mouse moved ${Math.round(dx)}, ${Math.round(dy)} (gaming mode)`); } panLast = [e.clientX, e.clientY]; return; }
+    if (panLast && st.zoom > 1 && !st.viewLocked) { st.ox += e.clientX - panLast[0]; st.oy += e.clientY - panLast[1]; layout(); }
+    panLast = [e.clientX, e.clientY];
+  });
+  const lift = (e) => {
+    if (!pts.has(e.pointerId)) return; pts.delete(e.pointerId);
+    if (pts.size < 2) pinch0 = null;
+    if (tapStart && pts.size === 0) {
+      const moved = Math.abs(e.clientX - tapStart[0]) + Math.abs(e.clientY - tapStart[1]);
+      if (moved < 6 && st.mode === "touch") {
+        const r = screen.getBoundingClientRect();
+        st.cx = Math.min(Math.max((e.clientX - r.left - st.ox) / scale(), 0), HW - 1); st.cy = Math.min(Math.max((e.clientY - r.top - st.oy) / scale(), 0), HH - 1);
+        place(); ripple(false); log("Tap = left click", at() + " (Touch mode)");
+      }
+    }
+    tapStart = null; panLast = null;
+  };
+  screen.addEventListener("pointerup", lift); screen.addEventListener("pointercancel", lift);
+  screen.addEventListener("wheel", (e) => { e.preventDefault(); const r = screen.getBoundingClientRect(); zoomAt(st.zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15), e.clientX - r.left, e.clientY - r.top); }, { passive: false });
+  $("zoomIn").onclick = () => zoomAt(st.zoom * 1.3, screen.clientWidth / 2, screen.clientHeight / 2);
+  $("zoomOut").onclick = () => zoomAt(st.zoom / 1.3, screen.clientWidth / 2, screen.clientHeight / 2);
+  $("zoomFit").onclick = () => { st.zoom = 1; layout(); };
+
+  // ---------- rotation: the app follows the phone ----------
+  function rotate(land) {
+    phone.classList.toggle("land", land); $("rotateDev").setAttribute("aria-pressed", String(land));
+    st.zoom = 1; setTimeout(layout, 360); layout();
+    log(land ? "Phone turned sideways" : "Phone upright", land ? "(picture fills the width)" : "(picture in the middle)");
+  }
+  // rotate: auto (follows the phone), or locked upright / sideways
+  const ROT = ["auto", "upright", "sideways"]; let rot = 0;
+  $("rotAct").onclick = () => { rot = (rot + 1) % 3; $("rotAct").lastChild.textContent = "Rotate: " + ROT[rot]; if (rot === 1) rotate(false); if (rot === 2) rotate(true); log("Rotation: " + ROT[rot], rot ? "(stays like this even if the phone turns)" : "(follows the phone)"); };
+  $("rotateDev").onclick = () => { if (rot) { log("Phone turned", "(rotation is locked " + ROT[rot] + ")"); return; } rotate(!phone.classList.contains("land")); };
+
+  // ---------- menu sheet ----------
+  function openSheet(on) { $("sheet").classList.toggle("open", on); if (on) closeKb(); }
+  for (const b of document.querySelectorAll(".act[data-act]")) b.onclick = () => { log(b.dataset.act); openSheet(false); };
+  let scr = 1; $("screenAct").onclick = () => { scr = scr === 1 ? 2 : 1; $("screenAct").lastChild.textContent = "Screen " + scr; log("Switch to host screen " + scr); };
+  let rec = false; $("recAct").onclick = () => { rec = !rec; $("recAct").firstChild.style.color = rec ? "var(--red)" : ""; log(rec ? "Recording started" : "Recording saved to the phone's Photos"); };
+  let snd = true; $("soundAct").onclick = () => { snd = !snd; $("soundAct").lastChild.textContent = snd ? "Sound on" : "Sound off"; log(snd ? "Host sound on" : "Host sound muted on the phone"); };
+  $("kbAct").onclick = () => { openSheet(false); openKb(); };
+  $("padAct").onclick = () => { openSheet(false); $("gamepad").hidden = false; log("Game pad on", "(stick = WASD, A B X Y = Space E R F)"); };
+  $("padClose").onclick = () => { $("gamepad").hidden = true; log("Game pad off"); };
+  $("sheetClose").onclick = () => openSheet(false);
+  $("sheetGrab").onclick = () => openSheet(false);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { openSheet(false); } });
+  $("tryMenu").onclick =() => { if (mouse.hidden) { mouse.hidden = false; $("mousedot").hidden = true; place(); } openSheet(true); };
+  $("tryKb").onclick = () => openKb();
+  $("tryPad").onclick = () => $("padAct").click();
+  for (const b of $("modeSeg").children) b.onclick = () => { st.mode = b.dataset.mode; for (const x of $("modeSeg").children) x.setAttribute("aria-pressed", String(x === b)); log("Mode: " + (st.mode === "touch" ? "Touch" : "Cursor"), st.mode === "touch" ? "(tap the picture to click there)" : "(move with the mouse)"); };
+  for (const seg of document.querySelectorAll('.sheet .seg:not(#modeSeg)')) for (const b of seg.children) b.onclick = () => { for (const x of seg.children) x.setAttribute("aria-pressed", String(x === b)); log("Picture: " + b.textContent, "(stream reconnects)"); };
+  const sw = (id, label, fn) => $(id).onclick = () => { const on = $(id).getAttribute("aria-checked") !== "true"; $(id).setAttribute("aria-checked", String(on)); fn && fn(on); log(label + (on ? " on" : " off")); };
+  sw("vmSw", "Virtual mouse", (on) => { mouse.hidden = !on; $("mousedot").hidden = true; });
+  sw("gameSw", "Gaming mode", (on) => { $("gameSw").title = on ? "drag anywhere to look around" : ""; });
+  sw("lockViewSw", "Zoom and position locked", (on) => { st.viewLocked = on; });
+  sw("statsSw", "Stream stats", (on) => { $("stats").hidden = !on; });
+  sw("wallSw", "Host wallpaper hidden", (on) => screen.classList.toggle("nowall", on));
+  sw("blackSw", "Host screen blacked out", (on) => screen.classList.toggle("black", on));
+
+  // game pad: the stick sends WASD, the buttons their keys
+  const stick = $("stick"), knob = $("knob"); let dirs = new Set();
+  function setDirs(nx, ny) {
+    const want = new Set(); if (ny < -0.35) want.add("W"); if (ny > 0.35) want.add("S"); if (nx < -0.35) want.add("A"); if (nx > 0.35) want.add("D");
+    for (const k of want) if (!dirs.has(k)) log(k + " down", "(game pad)");
+    for (const k of dirs) if (!want.has(k)) log(k + " up", "(game pad)");
+    dirs = want;
+  }
+  stick.addEventListener("pointerdown", (e) => { e.stopPropagation(); stick.setPointerCapture(e.pointerId); });
+  stick.addEventListener("pointermove", (e) => { if (!stick.hasPointerCapture(e.pointerId)) return; const r = stick.getBoundingClientRect(); let nx = (e.clientX - r.left - 55) / 55, ny = (e.clientY - r.top - 55) / 55; const l = Math.hypot(nx, ny); if (l > 1) { nx /= l; ny /= l; } knob.style.left = 35 + nx * 35 + "px"; knob.style.top = 35 + ny * 35 + "px"; setDirs(nx, ny); });
+  const stickUp = () => { knob.style.left = knob.style.top = "35px"; setDirs(0, 0); };
+  stick.addEventListener("pointerup", stickUp); stick.addEventListener("pointercancel", stickUp);
+  for (const b of document.querySelectorAll(".abxy button")) { b.addEventListener("pointerdown", (e) => { e.stopPropagation(); log(b.dataset.k + " down", "(game pad " + b.textContent + ")"); }); b.addEventListener("pointerup", () => log(b.dataset.k + " up")); }
+
+  // ---------- keyboard ----------
+  // The button opens the phone's own keyboard (normal typing, any language) with Solinear's bar on top.
+  // Touching any key on the bar swaps the phone keyboard for Solinear's, where every key is a real key:
+  // hold Ctrl with one finger and press A, C, Tab... with another, several at once. With no key held or
+  // latched any more (and not on the ••• page), it goes back to the phone keyboard.
+  const kb = $("kb");
+  const ABC = [["Q","W","E","R","T","Y","U","I","O","P"], ["A","S","D","F","G","H","J","K","L","⌫"], ["⌨","Z","X","C","V","B","N","M","Space:2","Enter:2"], ["1","2","3","4","5","6","7","8","9","0"]];
+  const MORE = [["F1","F2","F3","F4","F5","F6"], ["F7","F8","F9","F10","F11","F12"], ["`","Esc","Tab","PrtScr","ScrLk","Pause"], ["","▲","","Ins","Home","PgUp"], ["◀","▼","▶","Del","End","PgDn"], ["-","=","[","]","\\",";","'",",",".","/"]];
+  const SYS = [["q","w","e","r","t","y","u","i","o","p"], ["a","s","d","f","g","h","j","k","l"], ["⇧","z","x","c","v","b","n","m","⌫"], ["?123",",","space:4",".","⏎"]];
+  const MODS = ["Ctrl", "Shift", "Alt", "Win"];
+  st.held = new Set();      // modifiers a finger is on right now
+  st.view = "phone";        // "phone" = the phone's own keyboard, "solinear" = ours
+  const keyName = (k) => ({ "⌫": "Backspace", "▲": "Up", "▼": "Down", "◀": "Left", "▶": "Right" }[k] || k);
+  const activeMods = () => MODS.filter((m) => st.mods.has(m) || st.held.has(m));
+  function backToPhone() { /* stays on Solinear's keyboard until you tap ⌨ (phone keyboard) or close it */ }
+  function toPhone() { const had = activeMods(); if (had.length) log(had.join(", ") + " up"); st.view = "phone"; st.page = "abc"; st.mods.clear(); st.held.clear(); paintMods(); const m = kb.querySelector(".more"); if (m) m.setAttribute("aria-pressed", "false"); buildRows(); log("Phone keyboard"); }
+  function toSolinear() { if (st.view !== "solinear") { st.view = "solinear"; buildRows(); } }
+
+  // a key you can hold: down on touch, up on release, many at once (multi-touch)
+  function holdKey(b, onDown, onUp) {
+    b.addEventListener("pointerdown", (e) => { e.preventDefault(); b.setPointerCapture(e.pointerId); b.classList.add("down"); onDown(e); });
+    const up = (e) => { if (!b.classList.contains("down")) return; b.classList.remove("down"); onUp(e); };
+    b.addEventListener("pointerup", up); b.addEventListener("pointercancel", up);
+  }
+  function mk(label, cls, pressed) { const b = document.createElement("button"); b.className = "k " + (cls || ""); b.textContent = label; if (pressed != null) b.setAttribute("aria-pressed", String(pressed)); return b; }
+
+  function build() {
+    kb.replaceChildren();
+    kb.classList.toggle("sys", st.view === "phone");
+    const top = document.createElement("div"); top.className = "row bar"; top.style.gridTemplateColumns = "1.4fr 1.4fr 1fr 1fr 1fr 1fr 1fr 1fr";
+    const custom = mk("Custom", ""); custom.onclick = () => { toSolinear(); log("Custom keys", "(your saved key combos)"); };
+    const shortcut = mk("Shortcut", ""); shortcut.onclick = () => { toSolinear(); log("Shortcut", "(Ctrl+C, Ctrl+V, Alt+Tab, Win+D…)"); };
+    top.append(custom, shortcut);
+    for (const m of MODS) {
+      const b = mk(m === "Win" ? "⊞" : m, "mod", st.mods.has(m) || st.held.has(m));
+      let t0 = 0, usedWhileHeld = false;
+      // tap = toggle: it stays held through any number of keys until you tap it again (or ✕ closes the keyboard);
+      // press-and-hold = held only while your finger is on it
+      holdKey(b, () => { t0 = Date.now(); st.held.add(m); b.dataset.used = ""; toSolinear(); paintMods(); if (!st.mods.has(m)) log(m + " down"); },
+        () => {
+          st.held.delete(m);
+          const tap = Date.now() - t0 < 300 && !b.dataset.used;
+          if (tap && st.mods.has(m)) { st.mods.delete(m); log(m + " up"); }
+          else if (tap) { st.mods.add(m); log(m + " held", "(tap it again to let go)"); }
+          else if (!st.mods.has(m)) log(m + " up");
+          paintMods();
+          if (!activeMods().length && st.page === "abc") toPhone(); // every special key let go: back to the phone keyboard
+        });
+      top.append(b);
+    }
+    const more = mk("•••", "more", st.page === "more");
+    more.onclick = () => { st.page = st.page === "abc" ? "more" : "abc"; st.view = "solinear"; more.setAttribute("aria-pressed", String(st.page === "more")); buildRows(); backToPhone(); };
+    const close = mk("✕", ""); close.onclick = closeKb;
+    top.append(more, close);
+    kb.append(top);
+    buildRows();
+  }
+  function buildRows() {
+    for (const r of [...kb.querySelectorAll('.row:not(.bar)')]) r.remove();
+    kb.classList.toggle("sys", st.view === "phone");
+    const rows = st.view === "phone" ? SYS : st.page === "abc" ? ABC : MORE;
+    for (const row of rows) {
+      const r = document.createElement("div"); r.className = "row";
+      let cols = 0; for (const k of row) cols += Number(k.split(":")[1] || 1);
+      r.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+      for (const k of row) {
+        const [label, span] = k.split(":");
+        if (!label) { const s = document.createElement("span"); s.className = "k blank"; r.append(s); continue; }
+        const b = mk(label, span ? "wide" : "");
+        if (span) b.style.gridColumn = `span ${span}`;
+        if (label === "⌨") { b.title = "Back to the phone keyboard"; b.onclick = toPhone; }
+        else if (st.view === "phone") b.onclick = () => log("Type " + JSON.stringify(label === "space" ? " " : label), "(phone keyboard: plain text)");
+        else holdKey(b, () => {
+            for (const x of kb.querySelectorAll(".mod")) x.dataset.used = "1";
+            const combo = activeMods();
+            log("Key " + [...combo, keyName(label)].join("+"), combo.length ? "(pressed together)" : "");
+          }, () => {}); // held special keys stay held after a key
+        r.append(b);
+      }
+      kb.append(r);
+    }
+  }
+  function paintMods() {
+    const btns = kb.querySelectorAll(".mod");
+    MODS.forEach((m, i) => btns[i] && btns[i].setAttribute("aria-pressed", String(st.mods.has(m) || st.held.has(m))));
+  }
+  function openKb() { st.page = "abc"; st.view = "phone"; build(); kb.classList.add("open"); $("kbFab").hidden = true; openSheet(false); }
+  function closeKb() {
+    const had = activeMods();
+    kb.classList.remove("open"); $("kbFab").hidden = false; st.mods.clear(); st.held.clear();
+    if (had.length) log(had.join(", ") + " up", "(✕ lets go of every held key)");
+  }
+  $("kbFab").onclick = openKb;
+
+  // ---------- start ----------
+  new ResizeObserver(() => layout()).observe(screen);
+  build(); layout();
+  log("Stream started", "Ren-PC · 1920×1080 · phone upright");
+})();
+</script>
