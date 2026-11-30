@@ -1,7 +1,7 @@
 From c0fa360f66b1895ac0e4e49581f78a5e6f96cdce Mon Sep 17 00:00:00 2001
 From: "v7r.envy" <noreply@example.invalid>
 Date: Tue, 1 Dec 2026 05:12:49 +0800
-Subject: [PATCH] Solinear: wake sleeping PCs: remember each PC's network
+Subject: [PATCH 09/10] Solinear: wake sleeping PCs: remember each PC's network
  cards, list it Asleep when it goes offline, and tap WAKE to have a Solinear
  Waker send Wake-on-LAN (waits up to 2 min)
 
