@@ -1,14 +1,14 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Solinear",
-  "version": "0.2.15",
+  "version": "0.2.16",
   "identifier": "app.solinear",
   "build": { "frontendDist": "../ui" },
   "app": {
     "withGlobalTauri": true,
     "macOSPrivateApi": true,
     "windows": [
-      { "label": "main", "title": "Solinear", "width": 1100, "height": 720, "url": "index.html" }
+      { "label": "main", "title": "Solinear", "width": 1100, "height": 720, "minWidth": 640, "minHeight": 440, "url": "index.html" }
     ],
     "security": { "csp": null }
   },

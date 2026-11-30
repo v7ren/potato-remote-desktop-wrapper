@@ -19,6 +19,13 @@ pub fn show_window(h: &AppHandle) {
     if let Some(w) = h.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
+        // Windows can bring a window hidden while minimized back as a bare title bar: restore a usable size
+        let small = w.inner_size().ok().zip(w.scale_factor().ok())
+            .is_some_and(|(s, f)| s.to_logical::<f64>(f).width < 600.0 || s.to_logical::<f64>(f).height < 400.0);
+        if small {
+            let _ = w.set_size(tauri::LogicalSize::new(1100.0, 720.0));
+            let _ = w.center();
+        }
         let _ = w.set_focus();
     }
 }
