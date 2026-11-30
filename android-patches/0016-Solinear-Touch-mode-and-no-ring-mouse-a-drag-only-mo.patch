@@ -1,0 +1,67 @@
+From 23e9ef6f23dd9b33c1ca0d98867a5d0f95829d0d Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Tue, 1 Dec 2026 06:59:18 +0800
+Subject: [PATCH] Solinear: Touch mode (and no ring mouse): a drag only moves
+ the pointer, a tap clicks there; two fingers scroll or pinch, two-finger tap
+ right-clicks
+
+---
+ .../java/com/solinear/stream/Viewport.java    | 29 +++++++++++++++----
+ 1 file changed, 24 insertions(+), 5 deletions(-)
+
+diff --git a/app/src/main/java/com/solinear/stream/Viewport.java b/app/src/main/java/com/solinear/stream/Viewport.java
+index a2bd1374..c02cc0c5 100644
+--- a/app/src/main/java/com/solinear/stream/Viewport.java
++++ b/app/src/main/java/com/solinear/stream/Viewport.java
+@@ -271,17 +271,28 @@ public class Viewport {
+             consume = true;
+             if (a == MotionEvent.ACTION_MOVE && n == 2 && !viewLocked) zoomAt(z0 * spread() / d0, c[0], c[1]);
+         } else {
+-            consume = false;
++            // Touch mode (or no ring mouse): one finger only moves the pointer, a quick tap clicks there; two fingers
++            // scroll or pinch, a two-finger tap right-clicks. Nothing is ever held down by a drag.
++            consume = true;
++            if (n == 1 && maxPts == 1 && (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_MOVE)) pointAt(c);
+             if (n == 2 && a == MotionEvent.ACTION_MOVE) {
+                 float dd = spread();
+                 if (mode != 1) mode = Math.abs(dd - d0) > 30 * dp && !viewLocked ? 1 : mode == 0 && moved > 12 * dp ? 2 : mode;
+-                if (mode == 1) { pinching = true; game.cancelTouches(); zoomAt(z0 * dd / d0, c[0], c[1]); consume = true; }
+-                else if (mode == 0) consume = true; // wait to see whether this is a pinch or a scroll
++                if (mode == 1) { pinching = true; zoomAt(z0 * dd / d0, c[0], c[1]); }
++                else if (mode == 2) {
++                    scrollAcc += dy; // finger down = page down like on a phone: wheel up
++                    int notches = (int) (scrollAcc / (24 * dp));
++                    if (notches != 0) { conn.sendMouseHighResScroll((short) (notches * 120)); scrollAcc -= notches * 24 * dp; }
++                }
+             }
+             if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_POINTER_UP) {
+                 boolean quick = e.getEventTime() - downTime < 350 && moved < 14 * dp;
+-                if (pts.size() == 1 && quick && maxPts == 2) rightClick(c);
+-                else if (pts.size() == 1 && quick && maxPts == 3) { listener.threeFingerTap(); consume = true; }
++                if (a == MotionEvent.ACTION_UP && quick && maxPts == 1) {
++                    pointAt(c);
++                    conn.sendMouseButtonDown((byte) 1);
++                    conn.sendMouseButtonUp((byte) 1);
++                } else if (pts.size() == 1 && quick && maxPts == 2) rightClick(c);
++                else if (pts.size() == 1 && quick && maxPts == 3) listener.threeFingerTap();
+             }
+         }
+         if (upId >= 0) pts.remove(upId);
+@@ -335,6 +346,14 @@ public class Viewport {
+         }
+     }
+ 
++    /** Moves the host pointer to the picture point under `c` (no button). */
++    private void pointAt(float[] c) {
++        float s = scale();
++        cx = Math.min(Math.max((c[0] - ox) / s, 0), hw - 1);
++        cy = Math.min(Math.max((c[1] - oy) / s, 0), hh - 1);
++        sendPos();
++    }
++
+     private void rightClick(float[] c) {
+         float s = scale();
+         conn.sendMousePosition((short) Math.round(Math.min(Math.max((c[0] - ox) / s, 0), hw - 1)),
+-- 
+2.51.1.windows.1
+
