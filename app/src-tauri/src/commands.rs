@@ -525,7 +525,10 @@ impl App {
     // --- playing ---
     pub fn hosts(self: &Arc<Self>) -> R {
         let all = self.net.peers()?;
-        let peers: Vec<_> = all.iter().filter(|p| p.online).collect();
+        // a host seen before is asked even while Tailscale still calls it offline: after a wake Tailscale can take a
+        // minute or more to notice, but the host answers within seconds
+        let known = self.cfg.lock().unwrap().get("wake").cloned().unwrap_or_default();
+        let peers: Vec<_> = all.iter().filter(|p| !p.name.starts_with(WAKER) && (p.online || known.get(&p.ip).is_some())).collect();
         // shortcut: matched by computer name, so another PC with the same name would be marked too; rare for one owner
         let me = moonlight::tailnet_name(&moonlight::hostname());
         let me = me.as_str(); // &str: copied into each thread below
