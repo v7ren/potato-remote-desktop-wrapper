@@ -64,12 +64,6 @@ pub fn conf_text(home: &Path, cfg: &Cfg, mac: bool) -> String {
         // with only changing parts drawn. Offer H.264 only, which it does properly (every client, phones too).
         lines.push("hevc_mode = 1".into());
         lines.push("av1_mode = 1".into());
-        // its H.264 encoder also refers to 2 earlier frames while its header promises 1: the client's decoder drops
-        // one and the picture flashes, then the keyframe it asks for never comes. x264 keeps its word (and its
-        // keyframes); an Apple Silicon Mac encodes 1080p-1440p at 60-120 fps with it on a few cores.
-        lines.push("encoder = software".into());
-        lines.push("sw_preset = superfast".into());
-        lines.push("sw_tune = zerolatency".into());
     }
     let out = str_of(cfg, "output_name");
     if !out.is_empty() {
@@ -488,8 +482,6 @@ mod tests {
         assert!(c.contains(r"output_name = \\.\DISPLAY2") && c.contains("keybindings"));
         assert!(!conf_text(&h, &Cfg::new(), false).contains("output_name"));
         assert!(conf_text(&h, &Cfg::new(), true).contains("hevc_mode = 1")); // Mac hosts: H.264 only
-        assert!(conf_text(&h, &Cfg::new(), true).contains("encoder = software")); // ...by x264
-        assert!(!conf_text(&h, &Cfg::new(), false).contains("encoder ="));
         assert!(!conf_text(&h, &Cfg::new(), false).contains("hevc_mode"));
     }
 
