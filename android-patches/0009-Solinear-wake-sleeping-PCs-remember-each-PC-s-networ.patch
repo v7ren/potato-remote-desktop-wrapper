@@ -1,0 +1,153 @@
+From c81d87906690fb6a41453a15537e43c9da0a3836 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Tue, 1 Dec 2026 05:12:49 +0800
+Subject: [PATCH] Solinear: wake sleeping PCs: remember each PC's network
+ cards, list it Asleep when it goes offline, and tap WAKE to have a Solinear
+ Waker send Wake-on-LAN (waits up to 2 min)
+
+---
+ .../java/com/solinear/DevicesActivity.java    | 85 ++++++++++++++++++-
+ 1 file changed, 82 insertions(+), 3 deletions(-)
+
+diff --git a/app/src/main/java/com/solinear/DevicesActivity.java b/app/src/main/java/com/solinear/DevicesActivity.java
+index 1eac88fd..8716481b 100644
+--- a/app/src/main/java/com/solinear/DevicesActivity.java
++++ b/app/src/main/java/com/solinear/DevicesActivity.java
+@@ -52,8 +52,12 @@ public class DevicesActivity extends Activity {
+     private static final int PORT = 57989;
+     private static final String UNIQUE_ID = "0123456789ABCDEF"; // NvHTTP ignores it
+ 
++    /** Tailnet name prefix of a Solinear Waker (waker/ in the Solinear repo): wakes PCs asleep at home. */
++    private static final String WAKER = "solinear-waker";
++
+     private static class Device {
+         String ip, name, os;
++        boolean asleep, wakeable; // offline but known; a waker is online to wake it
+         @Override public String toString() { return name + "  (" + os + ")"; }
+     }
+ 
+@@ -126,7 +130,7 @@ public class DevicesActivity extends Activity {
+                 row.setGravity(Gravity.CENTER_VERTICAL);
+                 row.setPadding(Sol.dp(c, 14), Sol.dp(c, 16), Sol.dp(c, 14), Sol.dp(c, 16));
+                 row.setBackground(Sol.pressable(c, Sol.SURFACE, Sol.PRESSED, Sol.BORDER));
+-                row.addView(Sol.dot(c, Sol.RED)); // only online PCs are listed
++                row.addView(Sol.dot(c, d.asleep ? Sol.DIM : Sol.RED));
+                 TextView name = Sol.text(c, d.name, 14, Sol.TEXT, true);
+                 name.setSingleLine();
+                 name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+@@ -136,14 +140,21 @@ public class DevicesActivity extends Activity {
+                 String os = d.os == null ? "" : d.os.toLowerCase();
+                 String osTag = os.startsWith("win") ? "Windows" : os.startsWith("mac") || os.startsWith("darwin") ? "Mac" : os;
+                 if (!osTag.isEmpty()) row.addView(Sol.tag(c, osTag, false));
+-                TextView chev = Sol.text(c, "›", 20, Sol.DIM, false);
++                if (d.asleep) row.addView(Sol.tag(c, "Asleep", false));
++                TextView chev = d.wakeable ? Sol.text(c, "WAKE", 12, Sol.TEXT, true)
++                        : Sol.text(c, d.asleep ? "" : "›", 20, Sol.DIM, false);
+                 chev.setPadding(Sol.dp(c, 12), 0, 0, 0);
+                 row.addView(chev);
+                 return row;
+             }
+         };
+         list.setAdapter(adapter);
+-        list.setOnItemClickListener((a, v, i, id) -> connect(adapter.getItem(i)));
++        list.setOnItemClickListener((a, v, i, id) -> {
++            Device d = adapter.getItem(i);
++            if (!d.asleep) connect(d);
++            else if (d.wakeable) wake(d);
++            else toast(d.name + " is asleep. A Solinear Waker at home can wake it.");
++        });
+         root.addView(header);
+         root.addView(signIn);
+         root.addView(statusLine);
+@@ -252,6 +263,11 @@ public class DevicesActivity extends Activity {
+                     d.ip = ip;
+                     d.name = ir.json.optString("name", pr.optString("name", ip));
+                     d.os = ir.json.optString("os", pr.optString("os", ""));
++                    JSONArray macs = ir.json.optJSONArray("macs");
++                    if (macs != null && macs.length() > 0) { // remembered, to wake it once it sleeps
++                        prefs().edit().putString("wake_" + ip, new JSONObject().put("name", d.name).put("os", d.os)
++                                .put("macs", macs).toString()).apply();
++                    }
+                     return d;
+                 }));
+             }
+@@ -262,6 +278,24 @@ public class DevicesActivity extends Activity {
+                 } catch (Exception ignored) { }
+             }
+             pool.shutdown();
++            boolean waker = false;
++            for (int i = 0; peers != null && i < peers.length(); i++) {
++                JSONObject pr = peers.optJSONObject(i);
++                if (pr != null && pr.optBoolean("online") && pr.optString("name").startsWith(WAKER)) waker = true;
++            }
++            for (int i = 0; peers != null && i < peers.length(); i++) {
++                JSONObject pr = peers.optJSONObject(i);
++                if (pr == null || pr.optBoolean("online")) continue;
++                JSONObject s = saved(pr.optString("ip"));
++                if (s == null) continue;
++                Device d = new Device();
++                d.ip = pr.optString("ip");
++                d.name = s.optString("name", d.ip);
++                d.os = s.optString("os", "");
++                d.asleep = true;
++                d.wakeable = waker;
++                found.add(d);
++            }
+         }
+         ui.post(() -> {
+             signIn.setVisibility(state.equals("NeedsLogin") ? View.VISIBLE : View.GONE);
+@@ -274,6 +308,51 @@ public class DevicesActivity extends Activity {
+         });
+     }
+ 
++    private SharedPreferences prefs() { return getSharedPreferences("solinear", MODE_PRIVATE); }
++
++    private JSONObject saved(String ip) {
++        try { return new JSONObject(prefs().getString("wake_" + ip, "")); } catch (Exception e) { return null; }
++    }
++
++    // ---- wake (Solinear Waker) ----
++
++    private void wake(Device d) {
++        if (working) return;
++        working = true;
++        setBusy("Waking " + d.name + " (can take a minute)...");
++        bg(() -> {
++            String msg = wakeAndWait(d);
++            ui.post(() -> { setBusy(null); working = false; });
++            toast(msg);
++        });
++    }
++
++    /** Every online waker broadcasts Wake-on-LAN for each of the PC's cards; then wait up to 2 min for it. */
++    private String wakeAndWait(Device d) {
++        JSONObject s = saved(d.ip);
++        JSONArray macs = s != null ? s.optJSONArray("macs") : null;
++        JSONArray peers = net.call("GET", "/status", null, 5000).json.optJSONArray("peers");
++        int sent = 0;
++        for (int i = 0; macs != null && peers != null && i < peers.length(); i++) {
++            JSONObject pr = peers.optJSONObject(i);
++            if (pr == null || !pr.optBoolean("online") || !pr.optString("name").startsWith(WAKER)) continue;
++            for (int m = 0; m < macs.length(); m++) {
++                try {
++                    SolinearNet.Result r = net.call("POST", "/udp", new JSONObject().put("ip", pr.optString("ip"))
++                            .put("port", 9).put("data", "wake " + macs.optString(m)), 12000);
++                    String reply = r.json.optString("reply");
++                    if (reply.equals("ok") || reply.equals("busy")) sent++;
++                } catch (Exception ignored) { }
++            }
++        }
++        if (sent == 0) return "The waker didn't answer.";
++        for (long end = System.currentTimeMillis() + 120000; System.currentTimeMillis() < end; ) {
++            try { Thread.sleep(3000); } catch (InterruptedException e) { break; }
++            if (net.call("GET", "/peer/" + d.ip + "/agent/info", null, 3000).ok()) return d.name + " is awake.";
++        }
++        return "Sent the wake signal, but " + d.name + " didn't come online. Is Wake-on-LAN on, and the PC on a network cable?";
++    }
++
+     // ---- connect, pair, stream ----
+ 
+     private void connect(Device d) {
+-- 
+2.51.1.windows.1
+
