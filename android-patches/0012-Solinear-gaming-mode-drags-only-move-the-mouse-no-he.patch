@@ -1,0 +1,746 @@
+From 299ba2440a796a62dacaf23efe0f66ca08edf437 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Tue, 1 Dec 2026 06:07:00 +0800
+Subject: [PATCH] Solinear: gaming mode drags only move the mouse (no held
+ click), tap clicks, adjustable look speed; game pad editor (move, resize,
+ add, delete, re-map buttons to keys, mouse buttons or the wheel; sticks to
+ WASD, arrows or the mouse); 8-way stick with equal diagonals and a round dead
+ zone
+
+---
+ .../java/com/solinear/stream/GamePadView.java | 493 +++++++++++++++---
+ .../com/solinear/stream/StreamControls.java   |   5 +-
+ .../java/com/solinear/stream/Viewport.java    |  45 +-
+ 3 files changed, 456 insertions(+), 87 deletions(-)
+
+diff --git a/app/src/main/java/com/solinear/stream/GamePadView.java b/app/src/main/java/com/solinear/stream/GamePadView.java
+index aee1bc11..a5f8829a 100644
+--- a/app/src/main/java/com/solinear/stream/GamePadView.java
++++ b/app/src/main/java/com/solinear/stream/GamePadView.java
+@@ -1,62 +1,125 @@
+ package com.solinear.stream;
+ 
++import android.app.AlertDialog;
+ import android.content.Context;
++import android.content.SharedPreferences;
+ import android.graphics.Canvas;
+ import android.graphics.Paint;
+ import android.graphics.drawable.GradientDrawable;
+-import android.graphics.drawable.StateListDrawable;
++import android.os.Handler;
++import android.os.Looper;
++import android.text.InputType;
+ import android.view.Gravity;
++import android.view.HapticFeedbackConstants;
+ import android.view.MotionEvent;
+ import android.view.View;
++import android.widget.EditText;
+ import android.widget.FrameLayout;
++import android.widget.LinearLayout;
+ import android.widget.TextView;
+ 
+ import com.solinear.ui.Sol;
+ 
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.util.ArrayList;
++import java.util.List;
++
+ /**
+- * Game pad overlay on the bottom 42% of its parent: a stick that sends W/A/S/D and A/B/X/Y buttons that send
+- * Space/E/R/F. Touches outside the controls fall through to the stream.
+- * Add it with LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.BOTTOM); it sizes itself to 42% of the height.
++ * Game pad overlay over the whole stream: sticks and buttons the user can move, resize, add, remove and re-map
++ * (✎). A button is a key, a mouse button or the wheel; a stick is W/A/S/D, the arrow keys or the mouse.
++ * Touches outside the controls fall through to the stream. The layout is kept in the "solinear" prefs.
+  */
+ public class GamePadView extends FrameLayout {
+     public interface Listener {
+         void key(short vk, boolean down); // Windows VK code
++        void mouseButton(byte button, boolean down); // Moonlight's 1 left, 2 middle, 3 right
++        void scroll(int notches); // + up
++        void mouseMove(short dx, short dy);
+         void close();
+     }
+ 
++    private static final String PREF = "pad_layout";
++    /** label, action: "k:<vk>" a key, "m:<1|2|3>" a mouse button, "w:<1|-1>" the wheel */
++    private static final String[][] BUTTON_ACTIONS = {
++            {"Left click", "m:1"}, {"Right click", "m:3"}, {"Middle click", "m:2"}, {"Wheel up", "w:1"}, {"Wheel down", "w:-1"},
++            {"Space", "k:32"}, {"Shift", "k:160"}, {"Ctrl", "k:162"}, {"Alt", "k:164"}, {"Tab", "k:9"}, {"Esc", "k:27"},
++            {"Enter", "k:13"}, {"Backspace", "k:8"}, {"Q", "k:81"}, {"E", "k:69"}, {"R", "k:82"}, {"F", "k:70"},
++            {"G", "k:71"}, {"C", "k:67"}, {"V", "k:86"}, {"Z", "k:90"}, {"X", "k:88"}, {"B", "k:66"}, {"T", "k:84"},
++            {"M", "k:77"}, {"I", "k:73"}, {"W", "k:87"}, {"A", "k:65"}, {"S", "k:83"}, {"D", "k:68"},
++            {"1", "k:49"}, {"2", "k:50"}, {"3", "k:51"}, {"4", "k:52"}, {"5", "k:53"}, {"6", "k:54"},
++            {"Up", "k:38"}, {"Down", "k:40"}, {"Left", "k:37"}, {"Right", "k:39"},
++            {"F1", "k:112"}, {"F2", "k:113"}, {"F3", "k:114"}, {"F4", "k:115"}, {"F5", "k:116"}, {"F11", "k:122"},
++    };
++    private static final String[][] STICK_ACTIONS = {{"W A S D", "wasd"}, {"Arrow keys", "arrows"}, {"Mouse", "mouse"}};
++
++    private static class Ctl {
++        String type, action, label; // type "stick" | "btn"
++        float x, y;                  // centre, fraction of the pad
++        int size;                    // dp
++        View view;
++    }
++
+     private final Listener listener;
+-    private final Stick stick;
+-    private final Btn[] buttons = new Btn[4];
++    private final SharedPreferences sp;
++    private final List<Ctl> ctls = new ArrayList<>();
++    private final LinearLayout editBar, inspector;
++    private final TextView lookChip, actionChip;
++    private boolean editing;
++    private Ctl selected;
+ 
+     public GamePadView(Context c, Listener listener) {
+         super(c);
+         this.listener = listener;
+-        stick = new Stick(c);
+-        addView(stick, lp(c, 110, 110, Gravity.BOTTOM | Gravity.START, 18, 22));
+-
+-        String[] names = {"A", "B", "X", "Y"};
+-        int[] vks = {0x20, 0x45, 0x52, 0x46}; // Space, E, R, F
+-        for (int i = 0; i < 4; i++) {
+-            buttons[i] = new Btn(c, names[i], vks[i]);
+-            // 2x2 grid of 46dp cells with an 8dp gap, 70dp from the right and 22dp from the bottom
+-            addView(buttons[i], lp(c, 46, 46, Gravity.BOTTOM | Gravity.END,
+-                    70 + (i % 2 == 0 ? 54 : 0), 22 + (i < 2 ? 54 : 0)));
+-        }
++        sp = c.getSharedPreferences("solinear", Context.MODE_PRIVATE);
+ 
+-        TextView x = Sol.text(c, "✕", 12, 0xFFCCCCCC, false);
+-        x.setGravity(Gravity.CENTER);
+-        x.setContentDescription("Close the game pad");
+-        GradientDrawable bg = new GradientDrawable();
+-        bg.setShape(GradientDrawable.OVAL);
+-        bg.setColor(0x99000000);
+-        bg.setStroke(Math.max(1, Sol.dp(c, 1)), 0xFF555555);
+-        x.setBackground(bg);
+-        x.setOnClickListener(v -> {
+-            releaseAll();
+-            listener.close();
+-        });
+-        addView(x, lp(c, 28, 28, Gravity.BOTTOM | Gravity.END, 70, 140));
+-        // keep the stick and buttons clear of the gesture bar
++        // top right: edit and close
++        LinearLayout corner = new LinearLayout(c);
++        corner.addView(round(c, "✎", "Edit the game pad", v -> setEditing(!editing)));
++        View x = round(c, "✕", "Close the game pad", v -> { setEditing(false); releaseAll(); listener.close(); });
++        LinearLayout.LayoutParams xl = new LinearLayout.LayoutParams(Sol.dp(c, 34), Sol.dp(c, 34));
++        xl.leftMargin = Sol.dp(c, 10);
++        corner.addView(x, xl);
++        FrameLayout.LayoutParams cl = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
++        cl.setMargins(0, Sol.dp(c, 12), Sol.dp(c, 70), 0);
++        addView(corner, cl);
++
++        // edit mode: what to add, look speed, reset, done; and the selected control's settings
++        editBar = new LinearLayout(c);
++        editBar.setOrientation(LinearLayout.VERTICAL);
++        editBar.setGravity(Gravity.CENTER_HORIZONTAL);
++        editBar.setPadding(Sol.dp(c, 8), Sol.dp(c, 6), Sol.dp(c, 8), Sol.dp(c, 6));
++        editBar.setBackground(Sol.box(c, 0xE60A0A0A, 0xFF333333));
++        LinearLayout row = new LinearLayout(c);
++        row.addView(chip(c, "+ Button", v -> add("btn")));
++        row.addView(chip(c, "+ Stick", v -> add("stick")));
++        row.addView(chip(c, "Look −", v -> look(-0.25f)));
++        lookChip = chip(c, "", null);
++        row.addView(lookChip);
++        row.addView(chip(c, "Look +", v -> look(0.25f)));
++        row.addView(chip(c, "Reset", v -> { ctls.clear(); load(defaults()); save(); }));
++        row.addView(chip(c, "Done", v -> setEditing(false)));
++        editBar.addView(row);
++        inspector = new LinearLayout(c);
++        actionChip = chip(c, "", v -> pickAction());
++        inspector.addView(actionChip);
++        inspector.addView(chip(c, "Label", v -> editLabel()));
++        inspector.addView(chip(c, "Smaller", v -> resize(-8)));
++        inspector.addView(chip(c, "Bigger", v -> resize(8)));
++        inspector.addView(chip(c, "Delete", v -> delete()));
++        editBar.addView(inspector);
++        editBar.setVisibility(GONE);
++        FrameLayout.LayoutParams el = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
++        el.topMargin = Sol.dp(c, 54);
++        addView(editBar, el);
++        setOnClickListener(v -> select(null)); // only clickable while editing: a tap on empty space deselects
++
++        JSONArray saved;
++        try { saved = new JSONArray(sp.getString(PREF, "")); } catch (Exception e) { saved = defaults(); }
++        load(saved.length() > 0 ? saved : defaults());
++        setClickable(false);
++        // keep the controls clear of the gesture bar
+         setOnApplyWindowInsetsListener((v, in) -> {
+             int[] bars = Sol.barInsets(in);
+             setPadding(bars[0], 0, bars[1], bars[2]);
+@@ -64,29 +127,212 @@ public class GamePadView extends FrameLayout {
+         });
+     }
+ 
++    // ---------- layout model ----------
++
++    private static JSONArray defaults() {
++        JSONArray a = new JSONArray();
++        try {
++            a.put(new JSONObject().put("t", "stick").put("x", 0.13).put("y", 0.74).put("s", 120).put("a", "wasd"));
++            String[][] abxy = {{"A", "k:32", "0.86", "0.84"}, {"B", "k:69", "0.93", "0.72"}, {"X", "k:82", "0.79", "0.72"},
++                    {"Y", "k:70", "0.86", "0.60"}};
++            for (String[] b : abxy) {
++                a.put(new JSONObject().put("t", "btn").put("l", b[0]).put("a", b[1])
++                        .put("x", Double.parseDouble(b[2])).put("y", Double.parseDouble(b[3])).put("s", 50));
++            }
++        } catch (Exception ignored) { }
++        return a;
++    }
++
++    private void load(JSONArray a) {
++        for (Ctl k : ctls) removeView(k.view);
++        ctls.clear();
++        for (int i = 0; i < a.length(); i++) {
++            JSONObject o = a.optJSONObject(i);
++            if (o == null) continue;
++            Ctl k = new Ctl();
++            k.type = o.optString("t", "btn");
++            k.action = o.optString("a", k.type.equals("stick") ? "wasd" : "k:32");
++            k.label = o.optString("l", "");
++            k.x = (float) o.optDouble("x", 0.5);
++            k.y = (float) o.optDouble("y", 0.5);
++            k.size = Math.max(32, Math.min(220, o.optInt("s", k.type.equals("stick") ? 120 : 50)));
++            attach(k);
++        }
++        select(null);
++    }
++
++    private void save() {
++        JSONArray a = new JSONArray();
++        try {
++            for (Ctl k : ctls) {
++                a.put(new JSONObject().put("t", k.type).put("a", k.action).put("l", k.label)
++                        .put("x", k.x).put("y", k.y).put("s", k.size));
++            }
++        } catch (Exception ignored) { }
++        sp.edit().putString(PREF, a.toString()).apply();
++    }
++
++    private void attach(Ctl k) {
++        k.view = k.type.equals("stick") ? new Stick(getContext(), k) : new Btn(getContext(), k);
++        int px = Sol.dp(getContext(), k.size);
++        addView(k.view, 0, new FrameLayout.LayoutParams(px, px, Gravity.TOP | Gravity.START)); // under the bars
++        ctls.add(k);
++        place(k);
++    }
++
++    /** Puts a control at its centre fractions, kept fully on the pad. */
++    private void place(Ctl k) {
++        int w = getWidth() - getPaddingLeft() - getPaddingRight(), h = getHeight() - getPaddingBottom();
++        if (w <= 0 || h <= 0) return;
++        int px = Sol.dp(getContext(), k.size);
++        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) k.view.getLayoutParams();
++        lp.width = lp.height = px;
++        lp.leftMargin = Math.round(Math.max(0, Math.min(w - px, k.x * w - px / 2f)));
++        lp.topMargin = Math.round(Math.max(0, Math.min(h - px, k.y * h - px / 2f)));
++        k.view.setLayoutParams(lp);
++    }
++
++    @Override
++    protected void onSizeChanged(int w, int h, int ow, int oh) {
++        super.onSizeChanged(w, h, ow, oh);
++        post(() -> { for (Ctl k : ctls) place(k); });
++    }
++
+     @Override
+     protected void onAttachedToWindow() {
+         super.onAttachedToWindow();
+         requestApplyInsets();
+     }
+ 
+-    /** A control anchored to a corner: dx from the side it hugs, dy from the bottom. */
+-    private static LayoutParams lp(Context c, int w, int h, int gravity, int dx, int dy) {
+-        LayoutParams lp = new LayoutParams(Sol.dp(c, w), Sol.dp(c, h), gravity);
+-        if ((gravity & Gravity.END) != 0) lp.rightMargin = Sol.dp(c, dx); else lp.leftMargin = Sol.dp(c, dx);
+-        lp.bottomMargin = Sol.dp(c, dy);
+-        return lp;
++    // ---------- editing ----------
++
++    private void setEditing(boolean on) {
++        if (on) releaseAll();
++        editing = on;
++        setClickable(on); // while editing nothing reaches the stream
++        editBar.setVisibility(on ? VISIBLE : GONE);
++        select(null);
++        updateLook();
+     }
+ 
+-    @Override
+-    protected void onMeasure(int w, int h) {
+-        super.onMeasure(w, MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(h) * 42 / 100, MeasureSpec.EXACTLY));
++    private void select(Ctl k) {
++        selected = editing ? k : null;
++        for (Ctl c : ctls) c.view.setAlpha(selected == null || c == selected ? 1f : 0.55f);
++        inspector.setVisibility(selected != null ? VISIBLE : GONE);
++        if (selected != null) actionChip.setText("Does: " + actionName(selected) + " ▾");
++    }
++
++    private void add(String type) {
++        Ctl k = new Ctl();
++        k.type = type;
++        k.action = type.equals("stick") ? "mouse" : "m:1";
++        k.label = "";
++        k.x = 0.5f;
++        k.y = 0.62f;
++        k.size = type.equals("stick") ? 120 : 50;
++        attach(k);
++        save();
++        select(k);
++    }
++
++    private void delete() {
++        if (selected == null) return;
++        removeView(selected.view);
++        ctls.remove(selected);
++        save();
++        select(null);
++    }
++
++    private void resize(int by) {
++        if (selected == null) return;
++        selected.size = Math.max(32, Math.min(220, selected.size + by));
++        place(selected);
++        save();
+     }
+ 
+-    /** Lets go of every key that is down. */
++    private void pickAction() {
++        if (selected == null) return;
++        Ctl k = selected;
++        String[][] list = k.type.equals("stick") ? STICK_ACTIONS : BUTTON_ACTIONS;
++        String[] names = new String[list.length];
++        for (int i = 0; i < list.length; i++) names[i] = list[i][0];
++        new AlertDialog.Builder(getContext()).setTitle(k.type.equals("stick") ? "Stick does" : "Button does")
++                .setItems(names, (d, i) -> {
++                    k.action = list[i][1];
++                    k.view.invalidate();
++                    if (k.view instanceof Btn) ((Btn) k.view).relabel();
++                    save();
++                    select(k);
++                }).show();
++    }
++
++    private void editLabel() {
++        if (selected == null || !(selected.view instanceof Btn)) return;
++        Ctl k = selected;
++        EditText in = new EditText(getContext());
++        in.setInputType(InputType.TYPE_CLASS_TEXT);
++        in.setText(k.label);
++        in.setHint(actionName(k));
++        new AlertDialog.Builder(getContext()).setTitle("Label (empty = the action's name)").setView(in)
++                .setPositiveButton("OK", (d, w) -> {
++                    k.label = in.getText().toString().trim();
++                    ((Btn) k.view).relabel();
++                    save();
++                }).setNegativeButton("Cancel", null).show();
++    }
++
++    private void look(float by) {
++        float s = Math.max(0.25f, Math.min(6f, sp.getFloat(Viewport.LOOK_SPEED, 1.5f) + by));
++        sp.edit().putFloat(Viewport.LOOK_SPEED, s).apply();
++        updateLook();
++    }
++
++    private void updateLook() {
++        lookChip.setText(String.format(java.util.Locale.US, "look %.2f", sp.getFloat(Viewport.LOOK_SPEED, 1.5f)));
++    }
++
++    private static String actionName(Ctl k) {
++        for (String[] a : k.type.equals("stick") ? STICK_ACTIONS : BUTTON_ACTIONS) if (a[1].equals(k.action)) return a[0];
++        return k.action;
++    }
++
++    /** In edit mode a control is dragged to move it; a tap selects it. Returns true while editing. */
++    private float ex, ey, emoved;
++
++    private boolean editTouch(Ctl k, MotionEvent e) {
++        if (!editing) return false;
++        switch (e.getActionMasked()) {
++            case MotionEvent.ACTION_DOWN:
++                ex = e.getRawX(); ey = e.getRawY(); emoved = 0;
++                break;
++            case MotionEvent.ACTION_MOVE: {
++                float dx = e.getRawX() - ex, dy = e.getRawY() - ey;
++                ex = e.getRawX(); ey = e.getRawY();
++                emoved += Math.abs(dx) + Math.abs(dy);
++                int w = getWidth() - getPaddingLeft() - getPaddingRight(), h = getHeight() - getPaddingBottom();
++                if (w > 0 && h > 0) {
++                    k.x = Math.max(0, Math.min(1, k.x + dx / w));
++                    k.y = Math.max(0, Math.min(1, k.y + dy / h));
++                    place(k);
++                }
++                break;
++            }
++            case MotionEvent.ACTION_UP:
++                if (emoved < Sol.dp(getContext(), 8)) select(k); else save();
++                break;
++            default: break;
++        }
++        return true;
++    }
++
++    // ---------- playing ----------
++
++    /** Lets go of every key and button that is down. */
+     public void releaseAll() {
+-        stick.reset();
+-        for (Btn b : buttons) b.release();
++        for (Ctl k : ctls) {
++            if (k.view instanceof Stick) ((Stick) k.view).reset();
++            else ((Btn) k.view).release();
++        }
+     }
+ 
+     @Override
+@@ -98,48 +344,87 @@ public class GamePadView extends FrameLayout {
+     @Override
+     protected void onVisibilityChanged(View changed, int visibility) {
+         super.onVisibilityChanged(changed, visibility);
+-        if (visibility != VISIBLE) releaseAll();
++        if (visibility != VISIBLE) { releaseAll(); if (editing) setEditing(false); }
+     }
+ 
++    private void press(String action, boolean down) {
++        try {
++            int v = Integer.parseInt(action.substring(2));
++            switch (action.charAt(0)) {
++                case 'k': listener.key((short) v, down); break;
++                case 'm': listener.mouseButton((byte) v, down); break;
++                case 'w': if (down) listener.scroll(v); break;
++                default: break;
++            }
++        } catch (Exception ignored) { }
++    }
++
++    /**
++     * 8 equal 45° directions around a round dead zone (so diagonals are as easy to hold as straight lines), or in
++     * mouse mode a smooth pointer speed that grows with the push. A small tick on every direction change.
++     */
+     private class Stick extends View {
++        private static final float DEAD = 0.28f;
++        private final Ctl k;
+         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+-        private final boolean[] on = new boolean[4]; // W A S D
+-        private final int[] vks = {0x57, 0x41, 0x53, 0x44};
+-        private float nx, ny;
+-        private int id = -1;
++        private final boolean[] on = new boolean[4]; // up left down right
++        private final Handler h = new Handler(Looper.getMainLooper());
++        private float nx, ny, fx, fy;
++        private int id = -1, sector = -1;
+ 
+-        Stick(Context c) {
++        private final Runnable mouse = new Runnable() {
++            @Override public void run() {
++                float len = (float) Math.hypot(nx, ny);
++                if (id < 0 || len < DEAD) return;
++                float speed = 18f * (float) Math.pow((len - DEAD) / (1 - DEAD), 1.6) * sp.getFloat(Viewport.LOOK_SPEED, 1.5f) / 1.5f;
++                fx += nx / len * speed; fy += ny / len * speed;
++                short mx = (short) fx, my = (short) fy;
++                fx -= mx; fy -= my;
++                if (mx != 0 || my != 0) listener.mouseMove(mx, my);
++                h.postDelayed(this, 16);
++            }
++        };
++
++        Stick(Context c, Ctl k) {
+             super(c);
++            this.k = k;
+         }
+ 
+         @Override
+         protected void onDraw(Canvas cv) {
+-            float cx = getWidth() / 2f, cy = getHeight() / 2f, ring = Sol.dp(getContext(), 2);
++            float r = getWidth() / 2f, ring = Sol.dp(getContext(), 2);
+             p.setStyle(Paint.Style.FILL);
+             p.setColor(0x40000000);
+-            cv.drawCircle(cx, cy, cx - ring / 2, p);
++            cv.drawCircle(r, r, r - ring / 2, p);
+             p.setStyle(Paint.Style.STROKE);
+             p.setStrokeWidth(ring);
+-            p.setColor(0x59FFFFFF);
+-            cv.drawCircle(cx, cy, cx - ring / 2, p);
++            p.setColor(editing ? 0x99FFD54F : 0x59FFFFFF);
++            cv.drawCircle(r, r, r - ring / 2, p);
++            p.setColor(0x26FFFFFF); // the dead zone
++            cv.drawCircle(r, r, r * DEAD, p);
+             p.setStyle(Paint.Style.FILL);
+             p.setColor(0x8CFFFFFF);
+-            cv.drawCircle(cx + nx * getWidth() * 35f / 110, cy + ny * getWidth() * 35f / 110, getWidth() * 20f / 110, p);
++            cv.drawCircle(r + nx * r * 0.64f, r + ny * r * 0.64f, r * 0.36f, p);
++            if (editing) {
++                p.setColor(0xCCFFFFFF);
++                p.setTextAlign(Paint.Align.CENTER);
++                p.setTextSize(Sol.dp(getContext(), 10));
++                cv.drawText(actionName(k), r, getHeight() - Sol.dp(getContext(), 6), p);
++            }
+         }
+ 
+         @Override
+         public boolean onTouchEvent(MotionEvent e) {
++            if (editTouch(k, e)) return true;
+             switch (e.getActionMasked()) {
+                 case MotionEvent.ACTION_DOWN:
+                     id = e.getPointerId(0);
+                     move(e);
++                    if (k.action.equals("mouse")) h.post(mouse);
+                     break;
+                 case MotionEvent.ACTION_MOVE:
+                     move(e);
+                     break;
+-                case MotionEvent.ACTION_POINTER_UP:
+-                    if (e.getPointerId(e.getActionIndex()) == id) reset();
+-                    break;
+                 case MotionEvent.ACTION_UP:
+                 case MotionEvent.ACTION_CANCEL:
+                     reset();
+@@ -156,19 +441,30 @@ public class GamePadView extends FrameLayout {
+             nx = (e.getX(i) - r) / r;
+             ny = (e.getY(i) - r) / r;
+             float len = (float) Math.hypot(nx, ny);
+-            if (len > 1) { nx /= len; ny /= len; }
+-            set(ny < -0.35f, nx < -0.35f, ny > 0.35f, nx > 0.35f); // diagonals are two keys
++            if (len > 1) { nx /= len; ny /= len; len = 1; }
++            int s = len < DEAD ? -1 : ((int) Math.round(Math.atan2(ny, nx) / (Math.PI / 4)) % 8 + 8) % 8;
++            if (s != sector) {
++                sector = s;
++                if (s >= 0) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
++            }
++            if (!k.action.equals("mouse")) {
++                // sector 0 = right, then clockwise (y points down): 2 = down, 4 = left, 6 = up
++                set(s == 5 || s == 6 || s == 7, s == 3 || s == 4 || s == 5, s == 1 || s == 2 || s == 3, s == 7 || s == 0 || s == 1);
++            }
+             invalidate();
+         }
+ 
+         void reset() {
+             id = -1;
+-            nx = ny = 0;
++            nx = ny = fx = fy = 0;
++            sector = -1;
++            h.removeCallbacks(mouse);
+             set(false, false, false, false);
+             invalidate();
+         }
+ 
+         private void set(boolean... want) {
++            int[] vks = k.action.equals("arrows") ? new int[]{0x26, 0x25, 0x28, 0x27} : new int[]{0x57, 0x41, 0x53, 0x44};
+             for (int i = 0; i < 4; i++) {
+                 if (want[i] == on[i]) continue;
+                 on[i] = want[i];
+@@ -178,46 +474,47 @@ public class GamePadView extends FrameLayout {
+     }
+ 
+     private class Btn extends TextView {
+-        private final int vk;
+-        private boolean down;
++        private final Ctl k;
++        private String downAction; // what was pressed, so a re-map mid-press still lets go of it
++        private final GradientDrawable bg = new GradientDrawable();
+ 
+-        Btn(Context c, String label, int vk) {
++        Btn(Context c, Ctl k) {
+             super(c);
+-            this.vk = vk;
+-            setText(label);
++            this.k = k;
+             setTextColor(0xFFFFFFFF);
+             setTypeface(Sol.monoBold(c));
+-            setTextSize(14);
+             setGravity(Gravity.CENTER);
+-            StateListDrawable bg = new StateListDrawable();
+-            bg.addState(new int[]{android.R.attr.state_pressed}, circle(c, 0x66FFFFFF));
+-            bg.addState(new int[]{}, circle(c, 0x59000000));
++            setMaxLines(2);
++            bg.setShape(GradientDrawable.OVAL);
++            bg.setStroke(Sol.dp(c, 2), 0x66FFFFFF);
++            bg.setColor(0x59000000);
+             setBackground(bg);
++            relabel();
+         }
+ 
+-        private GradientDrawable circle(Context c, int fill) {
+-            GradientDrawable d = new GradientDrawable();
+-            d.setShape(GradientDrawable.OVAL);
+-            d.setColor(fill);
+-            d.setStroke(Sol.dp(c, 2), 0x66FFFFFF);
+-            return d;
++        void relabel() {
++            String t = k.label.isEmpty() ? actionName(k) : k.label;
++            setText(t);
++            setTextSize(t.length() <= 2 ? 14 : t.length() <= 5 ? 11 : 9);
+         }
+ 
+         void release() {
+-            if (!down) return;
+-            down = false;
+-            setPressed(false);
+-            listener.key((short) vk, false);
++            if (downAction == null) return;
++            press(downAction, false);
++            downAction = null;
++            bg.setColor(0x59000000);
+         }
+ 
+         @Override
+         public boolean onTouchEvent(MotionEvent e) {
++            if (editTouch(k, e)) return true;
+             switch (e.getActionMasked()) {
+                 case MotionEvent.ACTION_DOWN:
+-                    if (!down) {
+-                        down = true;
+-                        setPressed(true);
+-                        listener.key((short) vk, true);
++                    if (downAction == null) {
++                        downAction = k.action;
++                        bg.setColor(0x66FFFFFF);
++                        press(downAction, true);
++                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                     }
+                     break;
+                 case MotionEvent.ACTION_UP:
+@@ -229,4 +526,34 @@ public class GamePadView extends FrameLayout {
+             return true;
+         }
+     }
++
++    // ---------- small views ----------
++
++    private static TextView round(Context c, String s, String desc, View.OnClickListener l) {
++        TextView t = Sol.text(c, s, 13, 0xFFDDDDDD, false);
++        t.setGravity(Gravity.CENTER);
++        t.setContentDescription(desc);
++        GradientDrawable bg = new GradientDrawable();
++        bg.setShape(GradientDrawable.OVAL);
++        bg.setColor(0x99000000);
++        bg.setStroke(Math.max(1, Sol.dp(c, 1)), 0xFF555555);
++        t.setBackground(bg);
++        t.setOnClickListener(l);
++        t.setLayoutParams(new LinearLayout.LayoutParams(Sol.dp(c, 34), Sol.dp(c, 34)));
++        return t;
++    }
++
++    private static TextView chip(Context c, String s, View.OnClickListener l) {
++        TextView t = Sol.text(c, s, 11, 0xFFEEEEEE, false);
++        t.setGravity(Gravity.CENTER);
++        t.setPadding(Sol.dp(c, 10), Sol.dp(c, 7), Sol.dp(c, 10), Sol.dp(c, 7));
++        if (l != null) {
++            t.setBackground(Sol.box(c, 0xFF1A1A1A, 0xFF444444));
++            t.setOnClickListener(l);
++        }
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
++        lp.setMargins(Sol.dp(c, 3), Sol.dp(c, 3), Sol.dp(c, 3), Sol.dp(c, 3));
++        t.setLayoutParams(lp);
++        return t;
++    }
+ }
+diff --git a/app/src/main/java/com/solinear/stream/StreamControls.java b/app/src/main/java/com/solinear/stream/StreamControls.java
+index 7d622c02..0e61dec3 100644
+--- a/app/src/main/java/com/solinear/stream/StreamControls.java
++++ b/app/src/main/java/com/solinear/stream/StreamControls.java
+@@ -84,6 +84,9 @@ public class StreamControls {
+ 
+         pad = new GamePadView(game, new GamePadView.Listener() {
+             public void key(short vk, boolean down) { sendKey(vk, down); }
++            public void mouseButton(byte b, boolean down) { if (down) conn.sendMouseButtonDown(b); else conn.sendMouseButtonUp(b); }
++            public void scroll(int notches) { conn.sendMouseHighResScroll((short) (notches * 120)); }
++            public void mouseMove(short dx, short dy) { conn.sendMouseMove(dx, dy); }
+             public void close() { pad.setVisibility(View.GONE); }
+         });
+         pad.setVisibility(View.GONE);
+@@ -286,7 +289,7 @@ public class StreamControls {
+                     vp.setTouchMode(i == 1);
+                 }));
+         panel.addView(toggle("Virtual mouse", null, sp.getBoolean("vmouse_on", true), vp::setMouseEnabled));
+-        panel.addView(toggle("Gaming mode", "mouse captured for 3D games, drag = look around", false, vp::setGaming));
++        panel.addView(toggle("Gaming mode", "mouse captured for 3D games; drag = look around (no click), tap = click", false, vp::setGaming));
+         panel.addView(toggle("Lock zoom and position", "no accidental pinch or pan", false, vp::setViewLocked));
+ 
+         panel.addView(section("Keyboard"));
+diff --git a/app/src/main/java/com/solinear/stream/Viewport.java b/app/src/main/java/com/solinear/stream/Viewport.java
+index 48b8f195..b5914ccb 100644
+--- a/app/src/main/java/com/solinear/stream/Viewport.java
++++ b/app/src/main/java/com/solinear/stream/Viewport.java
+@@ -52,6 +52,10 @@ public class Viewport {
+     private float moved, d0, z0, lastCx, lastCy, scrollAcc;
+     private int mode; // 0 undecided, 1 pinch, 2 scroll, 3 pan/consumed
+     private boolean pinching;
++    // gaming mode: the finger that looks around (others on the picture are ignored)
++    private int lookId = -1;
++    private float lookX, lookY, lookMoved, lookSpeed, fracX, fracY;
++    private long lookDown;
+ 
+     public Viewport(Game game, FrameLayout root, NvConnection conn, Listener listener) {
+         this.game = game;
+@@ -100,8 +104,11 @@ public class Viewport {
+     /** true = Touch (tap the picture to click there); false = Cursor (the ring mouse). */
+     public void setTouchMode(boolean t) { touch = t; refresh(); }
+ 
+-    /** Gaming: no ring mouse, a drag on the picture is a relative mouse move (look around). */
+-    public void setGaming(boolean g) { gaming = g; game.setTouchTrackpad(g); refresh(); }
++    /** Gaming: no ring mouse; a drag on the picture only moves the mouse (look around), a quick tap clicks. */
++    public void setGaming(boolean g) { gaming = g; lookId = -1; refresh(); }
++
++    /** Look speed in gaming mode: host mouse counts per phone dp of drag. */
++    public static final String LOOK_SPEED = "look_speed";
+ 
+     /** Locks pinch, pan and the view following the mouse. */
+     public void setViewLocked(boolean l) { viewLocked = l; }
+@@ -220,7 +227,7 @@ public class Viewport {
+      * to Moonlight's own touch contexts (absolute, or relative in gaming mode).
+      */
+     public boolean onTouch(MotionEvent e) {
+-        if (gaming) return false;
++        if (gaming) return look(e);
+         int a = e.getActionMasked();
+         if (a == MotionEvent.ACTION_DOWN) { pts.clear(); maxPts = 0; mode = 0; pinching = false; moved = 0; scrollAcc = 0; downTime = e.getEventTime(); }
+         if (a == MotionEvent.ACTION_CANCEL) { pts.clear(); boolean was = pinching; pinching = false; return was || ringShown(); }
+@@ -265,6 +272,38 @@ public class Viewport {
+         return consume;
+     }
+ 
++    /** Gaming mode: relative mouse moves only, never a held button; a quick still tap is a left click. */
++    private boolean look(MotionEvent e) {
++        int a = e.getActionMasked(), idx = e.getActionIndex();
++        if ((a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) && lookId < 0) {
++            lookId = e.getPointerId(idx);
++            lookX = e.getX(idx); lookY = e.getY(idx);
++            lookMoved = 0; fracX = fracY = 0;
++            lookDown = e.getEventTime();
++            lookSpeed = sp.getFloat(LOOK_SPEED, 1.5f);
++        } else if (a == MotionEvent.ACTION_MOVE && lookId >= 0) {
++            int i = e.findPointerIndex(lookId);
++            if (i >= 0) {
++                float dx = e.getX(i) - lookX, dy = e.getY(i) - lookY;
++                lookX = e.getX(i); lookY = e.getY(i);
++                lookMoved += Math.abs(dx) + Math.abs(dy);
++                fracX += dx / dp * lookSpeed; fracY += dy / dp * lookSpeed; // keep the fractions: slow drags still move
++                short mx = (short) fracX, my = (short) fracY;
++                fracX -= mx; fracY -= my;
++                if (mx != 0 || my != 0) conn.sendMouseMove(mx, my);
++            }
++        } else if ((a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_POINTER_UP) && e.getPointerId(idx) == lookId) {
++            if (e.getEventTime() - lookDown < 250 && lookMoved < 10 * dp) {
++                conn.sendMouseButtonDown((byte) 1);
++                conn.sendMouseButtonUp((byte) 1);
++            }
++            lookId = -1;
++        } else if (a == MotionEvent.ACTION_CANCEL) {
++            lookId = -1;
++        }
++        return true;
++    }
++
+     private void rightClick(float[] c) {
+         float s = scale();
+         conn.sendMousePosition((short) Math.round(Math.min(Math.max((c[0] - ox) / s, 0), hw - 1)),
+-- 
+2.51.1.windows.1
+
