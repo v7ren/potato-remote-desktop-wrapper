@@ -150,7 +150,7 @@ pub fn compile(actions: &[Value], screen: &Screen) -> Result<Vec<Ev>, String> {
 pub fn target(output_name: Option<&str>) -> Screen {
     let list = screen_list();
     list.iter().find(|s| Some(s.id.as_str()) == output_name).or_else(|| list.iter().find(|s| s.primary)).or(list.first())
-        .cloned().unwrap_or(Screen { id: String::new(), name: String::new(), w: 1920, h: 1080, primary: true, x: 0, y: 0 })
+        .cloned().unwrap_or(Screen { id: String::new(), name: String::new(), w: 1920, h: 1080, primary: true, x: 0, y: 0, hz: 0 })
 }
 
 pub fn screenshot(screen: &Screen) -> Result<Value, String> {
@@ -359,7 +359,7 @@ fn screen_list() -> Vec<Screen> {
         let mut it = s.split_whitespace().map(|v| v.parse::<f64>().ok());
         Some((it.next()??, it.next()??))
     }).unwrap_or((1440.0, 900.0));
-    vec![Screen { id: "0".into(), name: "Display 1".into(), w: w as u32, h: h as u32, primary: true, x: 0, y: 0 }]
+    vec![Screen { id: "0".into(), name: "Display 1".into(), w: w as u32, h: h as u32, primary: true, x: 0, y: 0, hz: 0 }]
 }
 
 #[cfg(not(windows))]
@@ -403,7 +403,7 @@ mod tests {
     use super::*;
 
     fn scr(w: u32, h: u32, x: i32, y: i32) -> Screen {
-        Screen { id: "s".into(), name: "s".into(), w, h, primary: true, x, y }
+        Screen { id: "s".into(), name: "s".into(), w, h, primary: true, x, y, hz: 0 }
     }
 
     #[test]

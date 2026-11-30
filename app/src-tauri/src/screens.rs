@@ -15,6 +15,9 @@ pub struct Screen {
     pub x: i32,
     #[serde(default)]
     pub y: i32,
+    /// refresh rate; 0 = unknown (older hosts)
+    #[serde(default)]
+    pub hz: u32,
 }
 
 /// A host's `/info` screens. Older hosts send no ids: those get "#<position>", which can only be switched to
@@ -54,6 +57,8 @@ pub fn list() -> Vec<Screen> {
         mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
         if GetMonitorInfoW(mon, &mut mi as *mut _ as *mut MONITORINFO).as_bool() {
             let r = mi.monitorInfo.rcMonitor;
+            let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+            let hz = if EnumDisplaySettingsW(windows::core::PCWSTR(mi.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm).as_bool() { dm.dmDisplayFrequency } else { 0 };
             let dev = String::from_utf16_lossy(&mi.szDevice).trim_end_matches('\0').to_string();
             let n = dev.trim_start_matches(r"\\.\DISPLAY");
             (*(out.0 as *mut Vec<Screen>)).push(Screen {
@@ -64,6 +69,7 @@ pub fn list() -> Vec<Screen> {
                 primary: mi.monitorInfo.dwFlags & 1 != 0, // MONITORINFOF_PRIMARY
                 x: r.left,
                 y: r.top,
+                hz: if hz > 1 { hz } else { 0 },
             });
         }
         true.into()
@@ -83,7 +89,35 @@ pub fn list() -> Vec<Screen> {
 #[cfg(not(windows))]
 pub fn list() -> Vec<Screen> {
     let (w, h, _) = crate::quality::screen();
-    vec![Screen { id: "0".into(), name: "Display 1".into(), w, h, primary: true, x: 0, y: 0 }]
+    vec![Screen { id: "0".into(), name: "Display 1".into(), w, h, primary: true, x: 0, y: 0, hz: main_hz() }]
+}
+
+/// The main screen's top refresh rate (NSScreen.maximumFramesPerSecond: 120 on a MacBook Pro); 0 if unknown.
+#[cfg(target_os = "macos")]
+fn main_hz() -> u32 {
+    use std::ffi::{c_char, c_void};
+    #[link(name = "objc")]
+    extern "C" {
+        fn objc_msgSend();
+        fn objc_getClass(name: *const c_char) -> *mut c_void;
+        fn sel_registerName(name: *const c_char) -> *mut c_void;
+    }
+    #[link(name = "AppKit", kind = "framework")]
+    extern "C" {}
+    unsafe {
+        let send: extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void = std::mem::transmute(objc_msgSend as *const ());
+        let send_int: extern "C" fn(*mut c_void, *mut c_void) -> isize = std::mem::transmute(objc_msgSend as *const ());
+        let main = send(objc_getClass(c"NSScreen".as_ptr()), sel_registerName(c"mainScreen".as_ptr()));
+        if main.is_null() {
+            return 0;
+        }
+        send_int(main, sel_registerName(c"maximumFramesPerSecond".as_ptr())).max(0) as u32
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn main_hz() -> u32 {
+    0
 }
 
 #[cfg(test)]

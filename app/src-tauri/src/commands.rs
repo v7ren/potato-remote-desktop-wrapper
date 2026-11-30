@@ -711,10 +711,12 @@ impl App {
         let mut opts = moonlight::default_opts(&cfg, chosen.as_ref());
         opts.alt_tab_vk = moonlight::alt_tab_vk(info["os"].as_str().unwrap_or("windows"),
                                                 cfg.get("match_keys").and_then(Value::as_bool).unwrap_or(true));
-        if info["os"] == "mac" {
-            // a Mac's hardware encoder falls behind past its screen's 120 fps and then ignores keyframe requests ("Encoder did
-            // not produce IDR frame"): the picture flashes and breaks up. The toolbar's fps choice still overrides.
-            opts.fps = opts.fps.min(120); // a MacBook Pro screen's own top rate
+        // never more frames than the host's screen makes: past that a Mac's encoder falls behind and ignores
+        // keyframe requests ("Encoder did not produce IDR frame"), so the picture flashes. The toolbar's fps overrides.
+        match chosen.as_ref().map_or(0, |c| c.hz) {
+            0 if info["os"] == "mac" => opts.fps = opts.fps.min(120), // an older Mac host that doesn't say
+            0 => {}
+            hz => opts.fps = opts.fps.min(hz),
         }
         let direct = self.net.ping(&ip).map(|p| p.0).unwrap_or(false);
         let mut slot = self.session.lock().unwrap();
