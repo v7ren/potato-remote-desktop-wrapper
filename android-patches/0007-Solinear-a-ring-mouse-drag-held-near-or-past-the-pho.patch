@@ -1,0 +1,94 @@
+From 077955fe9015cd0fc933f0232b5191d22e22bb72 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Mon, 30 Nov 2026 18:06:26 +0800
+Subject: [PATCH] Solinear: a ring-mouse drag held near or past the phone's
+ edge keeps moving the pointer that way, faster the deeper and longer; moving
+ back inward or lifting stops it
+
+---
+ .../com/solinear/stream/VirtualMouseView.java | 55 ++++++++++++++++++-
+ 1 file changed, 53 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/main/java/com/solinear/stream/VirtualMouseView.java b/app/src/main/java/com/solinear/stream/VirtualMouseView.java
+index 7b565ecc..b77583cf 100644
+--- a/app/src/main/java/com/solinear/stream/VirtualMouseView.java
++++ b/app/src/main/java/com/solinear/stream/VirtualMouseView.java
+@@ -42,6 +42,57 @@ public class VirtualMouseView extends View {
+     private final Runnable[] hold = new Runnable[MAXP];
+ 
+     private boolean locked, scrolling;
++
++    // Edge push: a dragging finger held near or past the phone's edge keeps moving the pointer that way.
++    private static final float EDGE_BAND = 36; // dp from the edge where it starts
++    private int edgeId = -1;
++    private long edgeT0;
++    private final boolean[] edgeOff = new boolean[2]; // x, y: the finger went back inward, so stop on that axis
++    private final Runnable edgeTick = new Runnable() {
++        @Override public void run() {
++            int id = edgeId;
++            if (id < 0 || !dragging(id)) { edgeId = -1; return; }
++            float[] v = edgePush(lastX[id], lastY[id]);
++            if (edgeOff[0]) v[0] = 0;
++            if (edgeOff[1]) v[1] = 0;
++            if (v[0] == 0 && v[1] == 0) { edgeId = -1; return; }
++            // faster the deeper the finger and the longer it's held: 4 to 24 dp a frame over 1.5 s
++            float t = Math.min(1f, (android.os.SystemClock.uptimeMillis() - edgeT0) / 1500f);
++            float speed = dp * (4 + 20 * t);
++            listener.moveBy(v[0] * speed, v[1] * speed);
++            postOnAnimation(this);
++        }
++    };
++
++    private boolean dragging(int id) {
++        return id >= 0 && id < MAXP && ((region[id] == PAD && !locked) || ((region[id] == LEFT || region[id] == RIGHT) && held[id]));
++    }
++
++    /** -1..1.5 per axis: how deep (x, y in the parent's coordinates) sits in the edge band. */
++    float[] edgePush(float x, float y) {
++        View p = (View) getParent();
++        float w = p == null ? 0 : p.getWidth(), h = p == null ? 0 : p.getHeight(), e = EDGE_BAND * dp;
++        return new float[]{push(x, w, e), push(y, h, e)};
++    }
++
++    static float push(float v, float size, float e) {
++        if (size <= 0) return 0;
++        if (v > size - e) return Math.min(1.5f, (v - (size - e)) / e);
++        if (v < e) return -Math.min(1.5f, (e - v) / e);
++        return 0;
++    }
++
++    private void edgeMove(int id, float dx, float dy) {
++        float[] v = edgePush(lastX[id], lastY[id]);
++        // moving back inward stops that axis; moving outward again resumes it
++        if (v[0] != 0 && dx * v[0] < -0.5f) edgeOff[0] = true; else if (dx * v[0] > 0.5f || v[0] == 0) edgeOff[0] = false;
++        if (v[1] != 0 && dy * v[1] < -0.5f) edgeOff[1] = true; else if (dy * v[1] > 0.5f || v[1] == 0) edgeOff[1] = false;
++        boolean on = (v[0] != 0 && !edgeOff[0]) || (v[1] != 0 && !edgeOff[1]);
++        if (on && edgeId != id) {
++            if (edgeId < 0) { edgeT0 = android.os.SystemClock.uptimeMillis(); postOnAnimation(edgeTick); }
++            edgeId = id;
++        }
++    }
+     private float lastAng, acc;
+     private int notches, glowAt = -1;
+     private float glowAng;
+@@ -123,7 +174,7 @@ public class VirtualMouseView extends View {
+                     lastY[id] = py;
+                     switch (region[id]) {
+                         case PAD:
+-                            if (!locked) listener.moveBy(dx, dy);
++                            if (!locked) { listener.moveBy(dx, dy); edgeMove(id, dx, dy); }
+                             break;
+                         case LEFT:
+                         case RIGHT:
+@@ -132,7 +183,7 @@ public class VirtualMouseView extends View {
+                                 held[id] = true;
+                                 listener.button(region[id] == LEFT ? 1 : 3, true);
+                             }
+-                            if (held[id]) listener.moveBy(dx, dy);
++                            if (held[id]) { listener.moveBy(dx, dy); edgeMove(id, dx, dy); }
+                             break;
+                         case WHEEL:
+                             if (Math.hypot(px - downX[id], py - downY[id]) > 4 * dp) dragged[id] = true;
+-- 
+2.51.1.windows.1
+

@@ -26,7 +26,8 @@ The approved mock is `spec/stream-controls-mock.html` (open it in a browser; it 
   drag = drag with that button; hold the top dot and circle it = scroll (clockwise down, 15° a notch), tap = middle
   click; bottom striped dot = menu; padlock pins it; × shrinks it to a circle docked to the left/right edge (drag it,
   tap to bring the mouse back). Near the right/bottom edge the picture slides the other way so the pointer reaches the
-  host's last pixel with the mouse still on screen. Pinch zooms 1×–4×; zoomed, the view follows the mouse.
+  host's last pixel with the mouse still on screen. Holding a drag at or past the phone's edge keeps the pointer moving that
+  way (faster the deeper and longer); moving back inward or lifting stops it. Pinch zooms 1×–4×; zoomed, the view follows the mouse.
 - With the mouse shrunk or off, or in Touch mode: Moonlight's touch gestures (tap = click there, drag = pointer
   follows, 2-finger tap = right click, 2-finger swipe = scroll, 3-finger tap = keyboard) plus pinch = zoom.
 - **Menu button** (•••, just above the keyboard button) and the phone's Back gesture open the menu, so it is reachable
