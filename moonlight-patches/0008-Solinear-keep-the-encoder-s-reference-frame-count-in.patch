@@ -1,0 +1,38 @@
+From cc99011dd256232f641edc009a75b9f2e2a0a133 Mon Sep 17 00:00:00 2001
+From: "v7r.envy" <noreply@example.invalid>
+Date: Mon, 30 Nov 2026 21:14:26 +0800
+Subject: [PATCH] Solinear: keep the encoder's reference-frame count in the
+ H.264 SPS fixup (Mac hosts)
+
+---
+ app/streaming/video/ffmpeg.cpp | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/app/streaming/video/ffmpeg.cpp b/app/streaming/video/ffmpeg.cpp
+index c20d312..7a16610 100644
+--- a/app/streaming/video/ffmpeg.cpp
++++ b/app/streaming/video/ffmpeg.cpp
+@@ -1776,13 +1776,17 @@ void FFmpegVideoDecoder::writeBuffer(PLENTRY entry, int& offset)
+ 
+         // Fixup the SPS to what OS X needs to use hardware acceleration
+         // This is also critical for decoding latency on the Pi 2.
+-        needsFixup = (stream->sps->num_ref_frames != 1 || stream->sps->vui.max_dec_frame_buffering != 1);
++        // Solinear: never promise fewer reference frames than the encoder uses. A Mac host (VideoToolbox) keeps a
++        // long-term reference besides the last frame; clamping to 1 made the decoder drop one and the picture broke
++        // until a keyframe that VideoToolbox never sends on request.
++        int refs = stream->sps->num_ref_frames > 1 ? stream->sps->num_ref_frames : 1;
++        needsFixup = (stream->sps->num_ref_frames != refs || stream->sps->vui.max_dec_frame_buffering != refs);
+ #ifndef QT_DEBUG
+         if (needsFixup)
+ #endif
+         {
+-            stream->sps->num_ref_frames = 1;
+-            stream->sps->vui.max_dec_frame_buffering = 1;
++            stream->sps->num_ref_frames = refs;
++            stream->sps->vui.max_dec_frame_buffering = refs;
+ 
+             // NVENC doesn't seem to add bitstream restrictions anymore (591.59),
+             // so we need to add them ourselves if not present to ensure that
+-- 
+2.51.1.windows.1
+

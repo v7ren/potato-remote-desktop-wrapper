@@ -55,3 +55,7 @@ qmake ..\moonlight-src\moonlight-qt.pro CONFIG+=release && nmake release
 Deploy: `app\release\Moonlight.exe`, `moonlight-src\libs\windows\lib\x64\*.dll`, `AntiHooking.dll` from the
 build, the VC++ runtime DLLs, then `windeployqt --release --no-compiler-runtime --no-opengl-sw
 --no-system-d3d-compiler --qmldir moonlight-src\app\gui Moonlight.exe`.
+
+**0008:** the H.264 SPS fixup (used when the decoder has no reference-frame invalidation) no longer lowers
+`num_ref_frames` below what the encoder wrote. A Mac host's VideoToolbox keeps a long-term reference besides the
+last frame; clamped to 1, the decoder dropped one and the picture broke into flashing or stripes until a keyframe.
