@@ -307,8 +307,13 @@ impl App {
             s.gaming = on == "on"; // the floating toolbar picks it up from toolbar_info
             return;
         }
-        // the floating toolbar window (draggable, see-through) is used, not Moonlight's in-stream one ("toolbar" command)
-        if let Some(n) = line.strip_prefix("toolbar screen ").and_then(|n| n.parse::<usize>().ok()) {
+        // Windows: the floating toolbar window (draggable, see-through). Mac: Moonlight's in-stream one, as nothing
+        // else can draw over a full-screen or maximized Moonlight there.
+        if line == "connected" && MAC {
+            let cur = s.screens.iter().position(|x| x.id == s.current_screen).map_or(1, |n| n + 1);
+            let cmd = format!("toolbar {} {cur}", s.screens.len().min(12));
+            let _ = s.ctl.as_mut().map(|c| c.send(&cmd));
+        } else if let Some(n) = line.strip_prefix("toolbar screen ").and_then(|n| n.parse::<usize>().ok()) {
             if let Some(x) = n.checked_sub(1).and_then(|i| s.screens.get(i)) {
                 s.current_screen = x.id.clone(); // switched from the in-stream toolbar
             }
@@ -757,7 +762,10 @@ impl App {
                 }
             });
         }
-        self.spawn_overlay(false); // the floating toolbar window
+        let in_stream = MAC && self.session.lock().unwrap().as_ref().is_some_and(|s| s.id == id && s.ctl.is_some());
+        if !in_stream {
+            self.spawn_overlay(false); // the floating toolbar window (and a stock Moonlight's only one)
+        }
         let ip_now = self.session.lock().unwrap().as_ref().filter(|s| s.id == id).map(|s| s.ip.clone());
         if let Some(ip) = ip_now {
             self.clip_loop(id, ip);
