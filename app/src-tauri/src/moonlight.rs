@@ -88,9 +88,11 @@ fn command(args: &[String]) -> Command {
     let mut c = Command::new(exe());
     c.args(args);
     if let Some(d) = cwd() {
-        let _ = std::fs::create_dir_all(d.join("Moonlight Game Streaming Project"));
         let _ = std::fs::write(d.join("portable.dat"), "");
-        let ini = d.join("Moonlight Game Streaming Project/Moonlight.ini");
+        // Qt names the settings folder after the organization on Windows, its domain on the Mac
+        let sub = if MAC { "moonlight-stream.com" } else { "Moonlight Game Streaming Project" };
+        let _ = std::fs::create_dir_all(d.join(sub));
+        let ini = d.join(sub).join("Moonlight.ini");
         let _ = std::fs::write(&ini, only_given_addresses(&std::fs::read_to_string(&ini).unwrap_or_default()));
         c.current_dir(d);
     }
