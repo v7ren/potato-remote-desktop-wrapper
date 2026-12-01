@@ -142,7 +142,7 @@ impl Agent {
                     self.hooks.asked(&summary);
                     return (202, json!({"pending": id}));
                 }
-                Err(()) => return err(429, "Too many requests are waiting for approval."),
+                Err(()) => return err(429, "Waiting for approval: no clicks or typing until it is answered (or too many requests are waiting)."),
             }
             return self.hooks.ai(op, &body);
         }

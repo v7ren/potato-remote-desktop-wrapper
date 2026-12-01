@@ -108,6 +108,11 @@ impl Approvals {
     /// answer 202. `Err`: too many waiting.
     pub fn gate(&self, op: &str, body: &Value, now: Instant) -> Result<Option<(String, String)>, ()> {
         let mut s = self.0.lock().unwrap();
+        s.sweep(now);
+        // while a request or an enrol waits, the AI may not click or type: it could press Allow (or confirm an enrol) in this PC's own dialog, even with the switch off
+        if matches!(op, "act" | "ui/click" | "ui/type") && (s.enrol.is_some() || s.reqs.iter().any(|r| matches!(r.state, State::Waiting))) {
+            return Err(());
+        }
         if !s.ask || op == "job/poll" {
             return Ok(None); // a job's id exists only because its start was approved
         }
@@ -256,4 +261,18 @@ pub fn verify(pubkey: &str, msg: &str, sig: &str) -> bool {
     let (Ok(k), Ok(sg)) = (B64.decode(pubkey), B64.decode(sig)) else { return false };
     let (Ok(k), Ok(sg)) = (VerifyingKey::from_public_key_der(&k), Signature::from_der(&sg)) else { return false };
     k.verify(msg.as_bytes(), &sg).is_ok()
+}
+
+#[cfg(test)]
+mod click_block {
+    use super::*;
+    #[test]
+    fn no_ai_clicks_while_a_request_waits() {
+        let a = Approvals::default();
+        a.set_ask(true);
+        let now = Instant::now();
+        assert!(matches!(a.gate("run", &json!({"command": "dir"}), now), Ok(Some(_))));
+        assert!(a.gate("act", &json!({}), now).is_err());
+        assert!(a.gate("ui/click", &json!({}), now).is_err());
+    }
 }
