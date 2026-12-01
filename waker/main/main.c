@@ -4,7 +4,8 @@
  * It joins the owner's tailnet (MicroLink) and listens on UDP 9 there. A message
  *     wake AA:BB:CC:DD:EE:FF
  * makes it broadcast a Wake-on-LAN magic packet for that MAC on its own Wi-Fi network, and it
- * answers "ok". "ping" answers "solinear-waker 1", "log" the last events. Anything else answers "bad".
+ * answers "ok". "ping" answers "solinear-waker 2", "log" the last events. Anything else answers "bad".
+ * Hosts send "here <lan-ip> <name> [client]" every minute and "bye sleep|off"; "state" lists them.
  * The screen shows the same: status, tailnet address, peers and the last events (screen.c).
  * Only tailnet peers can reach the port, so the tailnet (and its ACLs) is the lock.
  */
@@ -21,6 +22,9 @@
 #include "esp_timer.h"
 #include "nvs_flash.h"
 #include "lwip/sockets.h"
+#include "lwip/etharp.h"
+#include "lwip/tcpip.h"
+#include "esp_netif_net_stack.h"
 #include "qrcode.h"
 
 #include "microlink.h"
@@ -86,6 +90,123 @@ static int send_magic(const uint8_t mac[6]) {
     return sent;
 }
 
+/* The hosts that said "here": 8 entries keyed by tailnet IP; times are esp_timer microseconds (0 = never). */
+#define HOSTS 8
+#define FRESH_US 150000000LL
+typedef struct {
+    uint32_t tip, lan; /* tailnet IP (as given to the UDP callback), LAN IP (network order) */
+    char name[16], client[28];
+    int64_t seen, bye, client_since;
+    bool bye_off;
+    int8_t arp; /* -1 not asked yet, 0 no answer, 1 answered */
+    int8_t last; /* last logged state, to log only changes */
+} host_t;
+static host_t hosts[HOSTS];
+enum { ST_ON, ST_SLEEP, ST_OFF, ST_QUIET, ST_GONE };
+static const char *const ST_NAME[] = {"on", "sleep", "off", "quiet", "gone"};
+
+static int host_state(const host_t *h, int64_t now) {
+    if (h->bye > h->seen) return h->bye_off ? ST_OFF : ST_SLEEP;
+    if (now - h->seen < FRESH_US) return ST_ON;
+    return h->arp == 0 ? ST_GONE : ST_QUIET;
+}
+
+static host_t *host_get(uint32_t tip, bool create) {
+    host_t *free_h = NULL;
+    for (int i = 0; i < HOSTS; i++) {
+        if (hosts[i].tip == tip && hosts[i].seen + hosts[i].bye) return &hosts[i];
+        if (!free_h && !(hosts[i].seen + hosts[i].bye)) free_h = &hosts[i];
+    }
+    if (!create || !free_h) return NULL;
+    memset(free_h, 0, sizeof(*free_h));
+    free_h->tip = tip;
+    free_h->arp = -1;
+    free_h->last = -1;
+    return free_h;
+}
+
+static void host_note(host_t *h) { /* log a state change, not every heartbeat */
+    int st = host_state(h, esp_timer_get_time());
+    if (st != h->last) screen_event("%.10s %s", h->name, ST_NAME[st]);
+    h->last = st;
+}
+
+/* in the tcpip thread: lwIP's ARP table is not thread-safe */
+static void arp_ask(void *arg) {
+    host_t *h = arg;
+    ip4_addr_t ip = {.addr = h->lan};
+    etharp_request(esp_netif_get_netif_impl(sta), &ip);
+}
+static void arp_read(void *arg) {
+    host_t *h = arg;
+    ip4_addr_t ip = {.addr = h->lan};
+    struct eth_addr *e;
+    const ip4_addr_t *i;
+    h->arp = etharp_find_addr(esp_netif_get_netif_impl(sta), &ip, &e, &i) >= 0;
+}
+
+/* main loop: ARP the hosts that went silent without a goodbye (never in the UDP callback) */
+static void check_silent(void) {
+    int64_t now = esp_timer_get_time();
+    host_t *ask[HOSTS];
+    int n = 0;
+    for (int i = 0; i < HOSTS; i++) {
+        host_t *h = &hosts[i];
+        if ((h->seen || h->bye) && h->lan && h->bye <= h->seen && now - h->seen >= FRESH_US) ask[n++] = h;
+    }
+    for (int i = 0; i < n; i++) tcpip_callback(arp_ask, ask[i]);
+    if (!n) return;
+    vTaskDelay(pdMS_TO_TICKS(500));
+    for (int i = 0; i < n; i++) tcpip_callback(arp_read, ask[i]);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    for (int i = 0; i < n; i++) host_note(ask[i]);
+}
+
+/* screen line 1: "REN-PC: Pixel 8 12m" for the first host that has a streaming client, else the peers line */
+static void info_line(void) {
+    int64_t now = esp_timer_get_time();
+    for (int i = 0; i < HOSTS; i++) {
+        host_t *h = &hosts[i];
+        if (h->client[0] && host_state(h, now) == ST_ON) {
+            screen_info(1, "%.9s: %.9s %dm", h->name, h->client, (int)((now - h->client_since) / 60000000));
+            return;
+        }
+    }
+    screen_info(1, "%d peers  %luK free", microlink_get_peer_count(ml), (unsigned long)esp_get_free_heap_size() / 1024);
+}
+
+/* "here <lan-ip> <name> [client...]" or "bye sleep|off" */
+static bool host_msg(uint32_t src_ip, const char *msg) {
+    int64_t now = esp_timer_get_time();
+    if (strncmp(msg, "bye ", 4) == 0) {
+        host_t *h = host_get(src_ip, false);
+        if (!h || (strcmp(msg + 4, "sleep") && strcmp(msg + 4, "off"))) return false;
+        h->bye = now;
+        h->bye_off = msg[4] == 'o';
+        host_note(h);
+        return true;
+    }
+    char ip[16], name[16], client[28] = "";
+    int used = 0;
+    if (sscanf(msg, "here %15s %15s%n", ip, name, &used) < 2) return false;
+    uint32_t lan;
+    if (inet_pton(AF_INET, ip, &lan) != 1) return false;
+    if (msg[used] == ' ') snprintf(client, sizeof(client), "%s", msg + used + 1);
+    host_t *h = host_get(src_ip, true);
+    if (!h) return false; /* table full */
+    h->lan = lan;
+    h->seen = now;
+    h->arp = -1;
+    snprintf(h->name, sizeof(h->name), "%s", name);
+    if (strcmp(h->client, client)) {
+        snprintf(h->client, sizeof(h->client), "%s", client);
+        h->client_since = now;
+        screen_event("%.8s: %.10s", h->name, client[0] ? client : "no client");
+    }
+    host_note(h);
+    return true;
+}
+
 /* a tailnet peer's short name ("android-pixel-8", "ren"), else its address */
 static void peer_name(uint32_t ip, char *out, size_t cap) {
     microlink_ip_to_str(ip, out);
@@ -102,7 +223,7 @@ static void on_udp(microlink_udp_socket_t *sock, uint32_t src_ip, uint16_t src_p
                    const uint8_t *data, size_t len, void *arg) {
     static int64_t last_wake_us;
     static uint8_t last_mac[6];
-    char msg[64];
+    char msg[96];
     size_t n = len < sizeof(msg) - 1 ? len : sizeof(msg) - 1;
     memcpy(msg, data, n);
     msg[n] = '\0';
@@ -114,8 +235,27 @@ static void on_udp(microlink_udp_socket_t *sock, uint32_t src_ip, uint16_t src_p
     uint8_t mac[6];
     static char log[256];
     if (strcmp(msg, "ping") == 0) {
-        reply = "solinear-waker 1";
+        reply = "solinear-waker 2";
         screen_event("ping from %.15s", from);
+    } else if (strncmp(msg, "here ", 5) == 0 || strncmp(msg, "bye ", 4) == 0) {
+        reply = host_msg(src_ip, msg) ? "ok" : "bad";
+    } else if (strcmp(msg, "state") == 0) {
+        static char st[512];
+        int64_t now = esp_timer_get_time();
+        size_t len = 0;
+        st[0] = 0;
+        for (int i = 0; i < HOSTS; i++) {
+            host_t *h = &hosts[i];
+            if (!(h->seen || h->bye)) continue;
+            int s = host_state(h, now);
+            char ip[16];
+            microlink_ip_to_str(h->tip, ip);
+            int64_t since = now - (s == ST_SLEEP || s == ST_OFF ? h->bye : h->seen);
+            len += snprintf(st + len, sizeof(st) - len, "%s %s %d%s\n", ip, ST_NAME[s], (int)(since / 1000000),
+                            s >= ST_QUIET && h->arp >= 0 ? (h->arp ? " arp=1" : " arp=0") : "");
+            if (len >= sizeof(st)) len = sizeof(st) - 1;
+        }
+        reply = len ? st : "\n"; /* no hosts yet */
     } else if (strcmp(msg, "log") == 0) {
         int64_t s = esp_timer_get_time() / 1000000;
         int n = snprintf(log, sizeof(log), "up %dh%02dm\n", (int)(s / 3600), (int)(s / 60 % 60));
@@ -263,7 +403,8 @@ void app_main(void) {
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(10000));
         if (microlink_is_connected(ml)) screen_status("READY", SCREEN_GREEN);
-        screen_info(1, "%d peers  %luK free", microlink_get_peer_count(ml), (unsigned long)esp_get_free_heap_size() / 1024);
+        check_silent();
+        info_line();
         ESP_LOGI(TAG, "%s, %d peers, free heap %lu (lowest %lu)",
                  microlink_is_connected(ml) ? "connected" : "reconnecting", microlink_get_peer_count(ml),
                  (unsigned long)esp_get_free_heap_size(), (unsigned long)esp_get_minimum_free_heap_size());

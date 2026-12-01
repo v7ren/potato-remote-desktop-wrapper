@@ -34,4 +34,16 @@ On first start it shows `LOG IN` and prints a Tailscale login link on its USB se
 
 - `CONFIG_ML_DERP_REGION` sets the Tailscale relay it uses when a direct path isn't possible. MicroLink doesn't pick the nearest one itself; the default here is 20 (Hong Kong). Set yours in `sdkconfig.defaults`.
 - Without PSRAM, memory is tight: the 64 KB buffer for the tailnet's device list needs one free block that big, so the defaults keep Wi-Fi and TLS buffers small.
-- `log` (UDP 9) answers with the uptime and the last events, and `ping` answers `solinear-waker 1`.
+
+## Protocol (tailnet UDP 9, one text line per message)
+
+| Send | Reply |
+|---|---|
+| `wake <MAC> [<PC name>]` | `ok`, `busy` (same MAC within 1 s) or `fail` |
+| `ping` | `solinear-waker 2` |
+| `log` | uptime and the last events |
+| `here <lan-ip> <host-name> [<streaming client name, spaces allowed>]` | `ok` (`bad` if malformed or the table is full) |
+| `bye sleep` / `bye off` | `ok` (`bad` from a host that never said `here`) |
+| `state` | one line per host: `<tailnet-ip> <on\|sleep\|off\|quiet\|gone> <seconds-since> [arp=0\|1]` |
+
+Hosts send `here` about every 60 s and `bye` as they suspend or shut down. The Waker keeps 8 hosts (by tailnet IP; lost on reboot). `on` = heartbeat within 150 s; `sleep`/`off` = a goodbye after the last heartbeat; otherwise the Waker ARPs the host's LAN IP from its main loop (every ~10 s): an answer is `quiet` (`arp=1`), none is `gone` (`arp=0`). `seconds-since` counts from the last heartbeat or goodbye. The screen shows the streaming client (`REN-PC: Pixel 8 12m`) and logs host state changes, not heartbeats.
