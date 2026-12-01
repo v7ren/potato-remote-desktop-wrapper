@@ -36,7 +36,7 @@ let pollTimer = null;
 // ---------- pages ----------
 function go(page) {
   for (const b of document.querySelectorAll(".nav"))
-    b.dataset.page === page ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
+    b.dataset.page === (page === "advanced" ? "settings" : page) ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
   for (const s of document.querySelectorAll(".page")) s.hidden = s.id !== "page-" + page;
 }
 for (const b of document.querySelectorAll(".nav")) b.onclick = () => go(b.dataset.page);
@@ -272,7 +272,7 @@ const save = async () => {
 function paintSettings() {
   for (const seg of document.querySelectorAll("#page-settings .seg"))
     for (const b of seg.children) b.setAttribute("aria-pressed", String(settings[seg.dataset.key] === b.dataset.v));
-  for (const id of ["reverse_scroll", "match_keys", "ai_control", "ai_shell"]) $(id).setAttribute("aria-checked", String(!!settings[id]));
+  for (const id of ["reverse_scroll", "match_keys", "ai_control", "ai_shell", "privacy_blackout", "privacy_lock", "notify_connect"]) $(id).setAttribute("aria-checked", String(!!settings[id]));
   $("ai_shell").disabled = !settings.ai_control;
   $("inbox").value = settings.inbox || "";
 }
@@ -283,7 +283,7 @@ $("inboxBtn").onclick = async () => {
 };
 for (const seg of document.querySelectorAll("#page-settings .seg"))
   for (const b of seg.children) b.onclick = () => { settings[seg.dataset.key] = b.dataset.v; paintSettings(); save(); };
-for (const id of ["reverse_scroll", "match_keys"]) $(id).onclick = () => { settings[id] = !settings[id]; paintSettings(); save(); };
+for (const id of ["reverse_scroll", "match_keys", "privacy_blackout", "privacy_lock", "notify_connect"]) $(id).onclick = () => { settings[id] = !settings[id]; paintSettings(); save(); };
 for (const id of ["ai_control", "ai_shell"]) $(id).onclick = async () => {
   const want = { control: !!settings.ai_control, shell: !!settings.ai_shell };
   want[id === "ai_control" ? "control" : "shell"] = !settings[id];
@@ -291,6 +291,38 @@ for (const id of ["ai_control", "ai_shell"]) $(id).onclick = async () => {
 };
 async function loadSettings() {
   try { settings = await invoke("settings"); paintSettings(); } catch (e) { toast("Couldn't load settings: " + e); }
+}
+
+// ---------- advanced (Moonlight's own options; a missing key = Auto / default) ----------
+let adv = {};
+const ADV_SWITCH = { adv_hdr: false, adv_audio_host: false, adv_pacing: false, adv_vsync: true };  // shown when unset
+const advSave = async () => {
+  try { adv = await invoke("save_advanced", { adv }); } catch (e) { toast("Couldn't save: " + e); }
+  paintAdv();
+};
+function paintAdv() {
+  for (const seg of document.querySelectorAll("#page-advanced .seg"))
+    for (const b of seg.children) b.setAttribute("aria-pressed", String(String(adv[seg.dataset.adv] ?? "") === b.dataset.v));
+  for (const [id, d] of Object.entries(ADV_SWITCH)) $(id).setAttribute("aria-checked", String(adv[id] ?? d));
+  $("adv_bitrate").value = adv.adv_bitrate || 20;
+  $("bitrateVal").textContent = adv.adv_bitrate ? adv.adv_bitrate + " Mbps" : "· AUTO";
+  $("bitrateAuto").hidden = !adv.adv_bitrate;
+}
+for (const seg of document.querySelectorAll("#page-advanced .seg"))
+  for (const b of seg.children) b.onclick = () => {
+    const k = seg.dataset.adv;
+    if (b.dataset.v) adv[k] = k === "adv_fps" ? Number(b.dataset.v) : b.dataset.v; else delete adv[k];
+    advSave();
+  };
+for (const id of Object.keys(ADV_SWITCH)) $(id).onclick = () => { adv[id] = !(adv[id] ?? ADV_SWITCH[id]); advSave(); };
+$("adv_bitrate").oninput = (e) => { $("bitrateVal").textContent = e.target.value + " Mbps"; };
+$("adv_bitrate").onchange = (e) => { adv.adv_bitrate = Number(e.target.value); advSave(); };
+$("bitrateAuto").onclick = () => { delete adv.adv_bitrate; advSave(); };
+$("advReset").onclick = () => { adv = {}; advSave(); };
+$("advancedBtn").onclick = () => go("advanced");
+$("advBack").onclick = () => go("settings");
+async function loadAdvanced() {
+  try { adv = await invoke("advanced"); paintAdv(); } catch (e) { toast("Couldn't load settings: " + e); }
 }
 
 // ---------- boot ----------
@@ -321,6 +353,7 @@ setInterval(checkUpdate, 6 * 3600 * 1000);
 window.__TAURI__.app?.getVersion?.().then(v => ($("version").textContent = "v" + v)).catch(() => {});
 go("devices");
 loadSettings();
+loadAdvanced();
 refresh();
 setInterval(() => { if (!signing) refresh(); }, 15000);
 window.addEventListener("focus", () => { if (!signing) refresh(); }); // pick up permissions allowed in System Settings

@@ -267,9 +267,11 @@ pub fn default_opts(cfg: &Cfg, screen: Option<&Screen>) -> Opts {
         quality: cfg.get("quality").and_then(Value::as_str).unwrap_or("auto").into(),
         display_mode: cfg.get("display_mode").and_then(Value::as_str).unwrap_or(DEFAULT_DISPLAY_MODE).into(),
         reverse_scroll: cfg.get("reverse_scroll").and_then(Value::as_bool).unwrap_or(false),
-        hdr: false,
-        size: screen.map_or((cw, ch), |s| quality::fit(s.w, s.h, cw, ch)),
-        fps,
+        hdr: cfg.get("adv_hdr").and_then(Value::as_bool).unwrap_or(false),
+        size: cfg.get("adv_resolution").and_then(Value::as_str).and_then(|r| r.split_once('x'))
+            .and_then(|(w, h)| Some((w.parse().ok().filter(|n| *n >= 320)?, h.parse().ok().filter(|n| *n >= 240)?)))
+            .unwrap_or_else(|| screen.map_or((cw, ch), |s| quality::fit(s.w, s.h, cw, ch))),
+        fps: cfg.get("adv_fps").and_then(Value::as_u64).filter(|f| (10..=240).contains(f)).map_or(fps, |f| f as u32), // host refresh cap still applies (commands.rs play)
         alt_tab_vk: None,
     }
 }
@@ -315,8 +317,10 @@ pub fn ctl_command(key: &str) -> Option<String> {
 pub type OnLine = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub fn stream(addr: &str, o: &Opts, direct: bool, on_line: OnLine) -> std::io::Result<(Child, Option<Ctl>)> {
-    let kbps = quality::bitrate_kbps(o.size.0, o.size.1, o.fps, direct, &o.quality);
-    let flags = quality::flags(o.size.0, o.size.1, o.fps, kbps, &o.display_mode, o.reverse_scroll, o.hdr);
+    let cfg = store::load(); // read per stream, so Advanced changes apply on the next connect or toolbar reconnect
+    let kbps = quality::adv_bitrate(&cfg, direct).unwrap_or_else(|| quality::bitrate_kbps(o.size.0, o.size.1, o.fps, direct, &o.quality));
+    let mut flags = quality::flags(o.size.0, o.size.1, o.fps, kbps, &o.display_mode, o.reverse_scroll, o.hdr);
+    quality::adv_flags(&mut flags, &cfg);
     let mut c = command(&stream_args(addr, flags));
     if let Some(vk) = o.alt_tab_vk {
         c.env("SOLINEAR_ALT_TAB", format!("{vk:#x}")); // patch 0006

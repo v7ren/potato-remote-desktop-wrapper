@@ -43,6 +43,34 @@ pub fn flags(w: u32, h: u32, fps: u32, kbps: u32, display_mode: &str, reverse_sc
     ]
 }
 
+/// The Advanced page's picks (config keys `adv_*`; a missing key = nothing chosen, so our own picks stand).
+/// Resolution, fps and hdr are applied in moonlight::default_opts (the toolbar can still change them).
+pub const ADV_KEYS: [&str; 9] = ["adv_resolution", "adv_fps", "adv_bitrate", "adv_codec", "adv_hdr", "adv_audio", "adv_audio_host", "adv_pacing", "adv_vsync"];
+
+/// Bitrate override (kbps); the relay cap still holds.
+pub fn adv_bitrate(cfg: &serde_json::Map<String, serde_json::Value>, direct: bool) -> Option<u32> {
+    let mbps = cfg.get("adv_bitrate")?.as_u64().filter(|m| (1..=150).contains(m))? as u32;
+    Some(if direct { mbps * 1000 } else { (mbps * 1000).min(RELAY_CAP) })
+}
+
+/// Codec, audio, pacing and v-sync picks as moonlight-qt flags, replacing our defaults.
+pub fn adv_flags(flags: &mut Vec<String>, cfg: &serde_json::Map<String, serde_json::Value>) {
+    let b = |k: &str| cfg.get(k).and_then(|v| v.as_bool());
+    if let Some(c) = cfg.get("adv_codec").and_then(|v| v.as_str()).filter(|c| ["H.264", "HEVC", "AV1"].contains(c)) {
+        if let Some(i) = flags.iter().position(|f| f == "--video-codec") {
+            flags[i + 1] = c.to_string();
+        }
+    }
+    if let Some(a) = cfg.get("adv_audio").and_then(|v| v.as_str()).filter(|a| ["stereo", "5.1", "7.1"].contains(a)) {
+        flags.extend(["--audio-config".to_string(), a.to_string()]);
+    }
+    for (key, on, off) in [("adv_audio_host", "--audio-on-host", "--no-audio-on-host"), ("adv_pacing", "--frame-pacing", "--no-frame-pacing"), ("adv_vsync", "--vsync", "--no-vsync")] {
+        if let Some(v) = b(key) {
+            flags.push((if v { on } else { off }).into());
+        }
+    }
+}
+
 /// Client's real resolution and refresh rate.
 #[cfg(windows)]
 pub fn screen() -> (u32, u32, u32) {
@@ -107,6 +135,24 @@ mod tests {
         assert!(f.contains(&"--absolute-mouse".into()));
         assert_eq!(after(&f, "--capture-system-keys"), "always");
         assert_eq!(after(&f, "--resolution"), "1920x1080");
+    }
+
+    #[test]
+    fn advanced_overrides_only_when_set() {
+        let none = serde_json::Map::new();
+        let mut f = flags(1920, 1080, 60, 20000, "borderless", false, false);
+        let before = f.clone();
+        adv_flags(&mut f, &none);
+        assert_eq!(f, before);
+        assert_eq!(adv_bitrate(&none, true), None);
+        let cfg: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(r#"{"adv_codec":"AV1","adv_audio":"5.1","adv_vsync":false,"adv_bitrate":40}"#).unwrap();
+        adv_flags(&mut f, &cfg);
+        assert_eq!(after(&f, "--video-codec"), "AV1");
+        assert_eq!(after(&f, "--audio-config"), "5.1");
+        assert!(f.contains(&"--no-vsync".into()));
+        assert_eq!(adv_bitrate(&cfg, true), Some(40_000));
+        assert_eq!(adv_bitrate(&cfg, false), Some(RELAY_CAP));
     }
 
     #[test]

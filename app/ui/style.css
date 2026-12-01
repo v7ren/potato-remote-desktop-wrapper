@@ -170,3 +170,6 @@ kbd { font: inherit; padding: 1px 5px; border: 1px solid #333; color: var(--text
   .row { flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::after { animation: none !important; transition: none !important; } }
+.navrow { display: flex; align-items: center; justify-content: space-between; width: 100%; text-align: left; }
+.navrow:hover { border-color: var(--text); }
+input[type="range"] { flex: 1; min-width: 0; accent-color: var(--text); }

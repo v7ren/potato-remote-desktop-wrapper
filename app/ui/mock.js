@@ -2,19 +2,23 @@
 (() => {
   const listeners = {};
   let st = { signed_in: false, account: "you@example.com", device_name: "Laptop", is_host: false, can_host: true, mac: false, missing: [], error: null, start_at_login: false };
-  let settings = { quality: "auto", display_mode: "borderless", reverse_scroll: false, match_keys: true, ai_control: false, ai_shell: false };
+  let settings = { quality: "auto", display_mode: "borderless", reverse_scroll: false, match_keys: true, ai_control: false, ai_shell: false, privacy_blackout: false, privacy_lock: false, notify_connect: true };
   const hosts = [
     { name: "Gaming-PC", ip: "100.64.0.2", os: "windows", online: true, direct: true, ms: 12, this_device: true, share: 1,
       screens: [{ id: "\\\\.\\DISPLAY1", name: "Display 1", w: 2560, h: 1440, primary: true }, { id: "\\\\.\\DISPLAY2", name: "Display 2", w: 1920, h: 1080, primary: false }] },
     { name: "Studio Mac", ip: "100.64.0.3", os: "mac", online: false, wakeable: true, direct: false, ms: null, screens: [{ id: "1", name: "Built-in", w: 3024, h: 1964, primary: true }] },
   ];
   const q = new URLSearchParams(location.search);
+  let adv = q.has("adv") ? { adv_fps: 60, adv_bitrate: 40, adv_codec: "HEVC" } : {};
   if (q.has("signedin")) st.signed_in = true;
   if (q.has("empty")) hosts.length = 0;
   if (q.has("mac")) st.mac = true;
   if (q.has("host")) st.is_host = true;
   const page = q.get("page");   // preview a page: ?signedin&page=thispc
-  if (page) addEventListener("load", () => document.querySelector(`.nav[data-page="${page}"]`)?.click());
+  if (page) addEventListener("load", () => {
+    document.querySelector(`.nav[data-page="${page === "advanced" ? "settings" : page}"]`)?.click();
+    if (page === "advanced") document.getElementById("advancedBtn").click();
+  });
   const wait = (ms, v) => new Promise(r => setTimeout(() => r(v), ms));
   const cmds = {
     state: () => ({ ...st }),
@@ -25,6 +29,8 @@
     hosts: () => hosts,
     settings: () => settings,
     save_settings: (s) => (settings = s),
+    advanced: () => adv,
+    save_advanced: ({ adv: a }) => (adv = a),
   choose_inbox: () => (settings = { ...settings, inbox: "C:\\Users\\me\\Downloads\\Solinear" }),
   pick_and_send: () => ({ ok: true, files: 2 }),
   send_files: () => ({ ok: true, files: 1 }),

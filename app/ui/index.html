@@ -124,26 +124,38 @@
           <div class="seg" data-key="display_mode"><button data-v="borderless">Borderless</button><button data-v="fullscreen">Fullscreen</button><button data-v="windowed">Window</button></div></div>
       </div>
       <div class="card pad">
-        <div class="mono label sec">02 / INPUT</div>
+        <div class="mono label sec">02 / PRIVACY ON THE HOST</div>
+        <div class="row"><div><div id="l_pb">Black out this computer's screens while someone is connected</div><div class="small muted">Anyone sitting at this computer sees nothing while you stream it.</div></div>
+          <button class="switch" id="privacy_blackout" role="switch" aria-checked="false" aria-labelledby="l_pb"></button></div>
+        <div class="row line"><div><div id="l_pl">Lock when the stream ends</div><div class="small muted">Windows asks for the password again once you disconnect.</div></div>
+          <button class="switch" id="privacy_lock" role="switch" aria-checked="false" aria-labelledby="l_pl"></button></div>
+      </div>
+      <div class="card pad">
+        <div class="mono label sec">03 / NOTIFICATIONS</div>
+        <div class="row"><div><div id="l_nc">Show a notification when someone connects</div><div class="small muted">On this computer, when another device starts streaming it.</div></div>
+          <button class="switch" id="notify_connect" role="switch" aria-checked="true" aria-labelledby="l_nc"></button></div>
+      </div>
+      <div class="card pad">
+        <div class="mono label sec">04 / INPUT</div>
         <div class="row"><div><div id="l_mk">Match Mac / Windows keys</div><div class="small muted">On a Mac streaming Windows, Cmd works as Ctrl (Cmd+C copies). On Windows streaming a Mac, Ctrl works as Cmd.</div></div>
           <button class="switch" id="match_keys" role="switch" aria-checked="false" aria-labelledby="l_mk"></button></div>
         <div class="row line"><div><div id="l_rs">Reverse scroll</div><div class="small muted">Flip the scroll direction when this device controls another. Applies from the next connect; while streaming, use the toolbar's menu → Desktop → Reverse scroll.</div></div>
           <button class="switch" id="reverse_scroll" role="switch" aria-checked="false" aria-labelledby="l_rs"></button></div>
       </div>
       <div class="card pad">
-        <div class="mono label sec">03 / AI CONTROL</div>
+        <div class="mono label sec">05 / AI CONTROL</div>
         <div class="row"><div><div id="l_ai">Let AI agents use this computer</div><div class="small muted">An AI agent (like Claude Code) on another device signed in to your account can see this screen and use its mouse and keyboard. Off unless you turn it on.</div></div>
           <button class="switch" id="ai_control" role="switch" aria-checked="false" aria-labelledby="l_ai"></button></div>
         <div class="row line"><div><div id="l_sh">Also let them run commands</div><div class="small muted">Command prompt / Terminal commands. On Windows these run as administrator.</div></div>
           <button class="switch" id="ai_shell" role="switch" aria-checked="false" aria-labelledby="l_sh"></button></div>
       </div>
       <div class="card pad">
-        <div class="mono label sec">04 / FILES</div>
+        <div class="mono label sec">06 / FILES</div>
         <div class="row"><div class="grow"><div>Received files go to</div><div class="small muted">Files and folders your other devices send here. Clipboard text is shared both ways while you stream.</div>
           <div class="linkrow" style="margin-top:8px"><input id="inbox" class="mono" readonly aria-label="Received files folder"><button class="btn-line" id="inboxBtn">Choose…</button></div></div></div>
       </div>
       <div class="card pad">
-        <div class="mono label sec">05 / SHORTCUTS</div>
+        <div class="mono label sec">07 / SHORTCUTS</div>
         <div class="keys mono">
           <p><b id="mod">Ctrl+Alt+Shift</b> plus</p>
           <p><kbd>X</kbd> fullscreen / window</p><p><kbd>M</kbd> gaming mode (mouse for 3D games)</p>
@@ -151,10 +163,47 @@
         </div>
       </div>
       <div class="card pad">
-        <div class="mono label sec">04 / ABOUT</div>
-        <div class="dot about">SOLINEAR <span class="mono muted small" id="version"></span></div>
-        <div class="mono tiny">Direct encrypted stream over your own Tailscale network. No Solinear servers.</div>
+        <div class="mono label sec">08 / UPDATES</div>
+        <div class="row"><div><div>Version</div><div class="small muted">Direct encrypted stream over your own Tailscale network. No Solinear servers.</div></div>
+          <span class="mono" id="version"></span></div>
       </div>
+      <button class="card pad navrow" id="advancedBtn"><div><div class="mono label">ADVANCED</div><div class="small muted">Resolution, frame rate, bitrate, codec, HDR, audio</div></div><span class="mono">&rarr;</span></button>
+    </section>
+
+    <section class="page" id="page-advanced" hidden>
+      <header class="head">
+        <div><div class="mono kicker">03 // MOONLIGHT</div><h1 class="dot">ADVANCED</h1></div>
+        <button class="btn-line mono" id="advBack">&larr; SETTINGS</button>
+      </header>
+      <p class="muted small">Streaming settings. Auto lets Solinear pick for your screen and network; anything you set here overrides it.</p>
+      <div class="card pad">
+        <div class="mono label sec">01 / VIDEO</div>
+        <div class="row"><div><div>Resolution</div><div class="small muted">Auto matches the host's screen shape</div></div>
+          <div class="seg" data-adv="adv_resolution"><button data-v="">Auto</button><button data-v="1280x720">720p</button><button data-v="1920x1080">1080p</button><button data-v="2560x1440">1440p</button><button data-v="3840x2160">4K</button></div></div>
+        <div class="row line"><div><div>Frame rate</div><div class="small muted">Never above the host's screen refresh rate</div></div>
+          <div class="seg" data-adv="adv_fps"><button data-v="">Auto</button><button data-v="30">30</button><button data-v="60">60</button><button data-v="120">120</button><button data-v="144">144</button></div></div>
+        <div class="row line"><div class="grow"><div>Bitrate <span class="mono hi" id="bitrateVal"></span></div><div class="small muted">Higher is sharper and needs a faster network. Relayed connections stay capped at 10 Mbps.</div>
+          <div class="linkrow" style="margin-top:8px"><input type="range" id="adv_bitrate" min="1" max="150" step="1" aria-label="Bitrate in Mbps"><button class="btn-line" id="bitrateAuto">Auto</button></div></div></div>
+        <div class="row line"><div><div>Video codec</div><div class="small muted">Auto picks what both ends support</div></div>
+          <div class="seg" data-adv="adv_codec"><button data-v="">Auto</button><button data-v="H.264">H.264</button><button data-v="HEVC">HEVC</button><button data-v="AV1">AV1</button></div></div>
+        <div class="row line"><div><div id="l_hdr">HDR</div><div class="small muted">Needs an HDR screen on both ends</div></div>
+          <button class="switch" id="adv_hdr" role="switch" aria-checked="false" aria-labelledby="l_hdr"></button></div>
+      </div>
+      <div class="card pad">
+        <div class="mono label sec">02 / AUDIO</div>
+        <div class="row"><div><div>Audio</div><div class="small muted">Surround needs speakers or a headset that support it</div></div>
+          <div class="seg" data-adv="adv_audio"><button data-v="">Stereo</button><button data-v="5.1">5.1</button><button data-v="7.1">7.1</button></div></div>
+        <div class="row line"><div><div id="l_ah">Play audio on the host</div><div class="small muted">Sound also stays on the host computer</div></div>
+          <button class="switch" id="adv_audio_host" role="switch" aria-checked="false" aria-labelledby="l_ah"></button></div>
+      </div>
+      <div class="card pad">
+        <div class="mono label sec">03 / SMOOTHNESS</div>
+        <div class="row"><div><div id="l_fp">Frame pacing</div><div class="small muted">Smoother motion, a little more delay</div></div>
+          <button class="switch" id="adv_pacing" role="switch" aria-checked="false" aria-labelledby="l_fp"></button></div>
+        <div class="row line"><div><div id="l_vs">V-sync</div><div class="small muted">Stops tearing, a little more delay</div></div>
+          <button class="switch" id="adv_vsync" role="switch" aria-checked="true" aria-labelledby="l_vs"></button></div>
+      </div>
+      <button class="btn-line mono" id="advReset">RESET TO DEFAULTS</button>
     </section>
   </main>
 </div>

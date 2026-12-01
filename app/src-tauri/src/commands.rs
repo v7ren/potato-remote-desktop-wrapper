@@ -614,6 +614,8 @@ impl App {
         Ok(json!({"quality": s("quality", "auto"), "display_mode": s("display_mode", moonlight::DEFAULT_DISPLAY_MODE),
                   "reverse_scroll": b("reverse_scroll", false), "match_keys": b("match_keys", true),
                   "ai_control": b("ai_control", false), "ai_shell": b("ai_shell", false),
+                  "privacy_blackout": b("privacy_blackout", false), "privacy_lock": b("privacy_lock", false),
+                  "notify_connect": b("notify_connect", true),
                   "inbox": files::inbox(&c).to_string_lossy()}))
     }
 
@@ -716,8 +718,31 @@ impl App {
         self.settings()
     }
 
-    pub fn save_settings(self: &Arc<Self>, quality: String, display_mode: String, reverse_scroll: bool, match_keys: bool) -> R {
+    /// The Advanced page's picks: only the keys the user set (see quality::ADV_KEYS).
+    pub fn advanced(self: &Arc<Self>) -> R {
+        let c = self.cfg.lock().unwrap();
+        Ok(Value::Object(quality::ADV_KEYS.iter().filter_map(|k| Some((k.to_string(), c.get(*k)?.clone()))).collect()))
+    }
+
+    /// Replace the picks with `adv` (unknown keys and nulls dropped); `{}` is "Reset to defaults".
+    pub fn save_advanced(self: &Arc<Self>, adv: Value) -> R {
         self.save_cfg(|c| {
+            for k in quality::ADV_KEYS {
+                match adv.get(k).filter(|v| !v.is_null()) {
+                    Some(v) => c.insert(k.into(), v.clone()),
+                    None => c.remove(k),
+                };
+            }
+        });
+        self.advanced()
+    }
+
+    pub fn save_settings(self: &Arc<Self>, quality: String, display_mode: String, reverse_scroll: bool, match_keys: bool,
+                         privacy_blackout: bool, privacy_lock: bool, notify_connect: bool) -> R {
+        self.save_cfg(|c| {
+            c.insert("privacy_blackout".into(), privacy_blackout.into()); // behaviour comes later
+            c.insert("privacy_lock".into(), privacy_lock.into());
+            c.insert("notify_connect".into(), notify_connect.into());
             c.insert("quality".into(), quality.into());
             c.insert("display_mode".into(), display_mode.into());
             c.insert("reverse_scroll".into(), reverse_scroll.into());
@@ -1048,7 +1073,10 @@ commands! {
     hosts();
     wake(ip: String);
     settings();
-    save_settings(quality: String, display_mode: String, reverse_scroll: bool, match_keys: bool);
+    save_settings(quality: String, display_mode: String, reverse_scroll: bool, match_keys: bool,
+                  privacy_blackout: bool, privacy_lock: bool, notify_connect: bool);
+    advanced();
+    save_advanced(adv: Value);
     play(ip: String, name: String, screen: Option<String>);
     set_autostart(enabled: bool);
     session();
