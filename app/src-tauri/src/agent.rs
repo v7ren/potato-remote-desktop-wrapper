@@ -37,6 +37,11 @@ pub trait Hooks: Send + Sync {
         err(404, "not found")
     }
 
+    /// `POST /input` (owner only, not behind the AI switch): validate, apply, reply.
+    fn input(&self, _body: &Value) -> (u16, Value) {
+        err(404, "not found")
+    }
+
     /// Clipboard and files between the owner's devices: `op` is "clip/get", "clip/set" or "file/put".
     fn share(&self, _op: &str, _body: &Value) -> (u16, Value) {
         err(404, "not found")
@@ -79,7 +84,7 @@ impl Agent {
         }
         let ai = path.strip_prefix("/ai/").filter(|op| AI_OPS.contains(op));
         let share = path.strip_prefix('/').filter(|op| SHARE.contains(op));
-        if method != "POST" || (ai.is_none() && share.is_none() && !["/pair", "/cancel", "/action", "/keys", "/screen", "/session"].contains(&path)) {
+        if method != "POST" || (ai.is_none() && share.is_none() && !["/pair", "/cancel", "/action", "/keys", "/screen", "/session", "/input"].contains(&path)) {
             return err(404, "not found");
         }
         if self.owner.is_empty() || !login.is_some_and(|l| l.eq_ignore_ascii_case(&self.owner)) {
@@ -105,6 +110,9 @@ impl Agent {
                 return err(403, &format!("{what} on this computer. Turn it on in Solinear's settings there."));
             }
             return self.hooks.ai(op, &body);
+        }
+        if path == "/input" {
+            return self.hooks.input(&body);
         }
         let s = |k: &str| body[k].as_str().unwrap_or("").to_string();
         match path {
@@ -252,6 +260,10 @@ mod tests {
             self.log.lock().unwrap().push(format!("ai:{op}"));
             (200, json!({"ok": true}))
         }
+        fn input(&self, body: &Value) -> (u16, Value) {
+            self.log.lock().unwrap().push(format!("input:{}", body["events"].as_array().map_or(0, |a| a.len())));
+            (200, json!({"ok": true}))
+        }
         fn share(&self, op: &str, _body: &Value) -> (u16, Value) {
             self.log.lock().unwrap().push(format!("share:{op}"));
             (200, json!({"ok": true}))
@@ -311,6 +323,15 @@ mod tests {
         let big = "x".repeat(MAX_BODY + 10);
         t.who(Some("owner@gmail.com"));
         assert_eq!(t.post("/ai/act", json!({"actions": [{"kind": "type", "text": big}]})).0, 413);
+    }
+
+    #[test]
+    fn input_owner_only_and_not_behind_the_ai_switch() {
+        let t = T::new();
+        assert_eq!(t.post("/input", json!({"events": [{}, {}]})).0, 200); // ai switch is off
+        t.who(Some("stranger@gmail.com"));
+        assert_eq!(t.post("/input", json!({"events": []})).0, 403);
+        assert_eq!(t.log(), ["input:2"]);
     }
 
     #[test]

@@ -47,6 +47,10 @@ pub fn crop_region(x: f64, y: f64, w: f64, h: f64, s: &Screen) -> (i32, i32, u32
 #[derive(Debug, PartialEq)]
 pub enum Ev {
     Move(i32, i32),
+    /// relative pixels (/input)
+    MoveRel(i32, i32),
+    /// Windows virtual-key down/up on its own (/input)
+    Vk(u16, bool),
     /// button 0 left, 1 right, 2 middle; clicks: 1, or 2 for the second press of a double click (Mac needs it)
     Button(u8, bool, u8),
     /// wheel notches, + = up / right
@@ -78,7 +82,7 @@ pub fn parse_key(spec: &str, extra: &[Value]) -> Result<(Vec<String>, String), S
 }
 
 /// The key's code: Windows virtual-key (win) or Mac virtual keycode.
-fn code(key: &str, mac: bool) -> Option<u16> {
+pub(crate) fn code(key: &str, mac: bool) -> Option<u16> {
     const NAMED: [(&str, u16, u16); 23] = [
         ("return", 0x0D, 36), ("tab", 0x09, 48), ("escape", 0x1B, 53), ("backspace", 0x08, 51), ("delete", 0x2E, 117),
         ("space", 0x20, 49), ("home", 0x24, 115), ("end", 0x23, 119), ("pageup", 0x21, 116), ("pagedown", 0x22, 121),
@@ -520,7 +524,7 @@ fn ui_walk(window: Option<&str>) -> Result<Vec<El>, String> {
 }
 
 #[cfg(windows)]
-fn post(e: &Ev) -> Result<(), String> {
+pub(crate) fn post(e: &Ev) -> Result<(), String> {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
     let mouse = |flags: MOUSE_EVENT_FLAGS, data: i32| INPUT {
@@ -531,10 +535,20 @@ fn post(e: &Ev) -> Result<(), String> {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan, dwFlags: flags, ..Default::default() } },
     };
-    let ext = |vk: u16| if [0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B].contains(&vk) { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+    let ext = |vk: u16| if [0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2C, 0x2D, 0x2E, 0x5B, 0x5C, 0x5D, 0x6F, 0x90, 0xA3, 0xA5].contains(&vk) { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
     let inputs: Vec<INPUT> = match e {
         Ev::Move(x, y) => {
             return unsafe { SetCursorPos(*x, *y) }.map_err(|e| e.to_string());
+        }
+        Ev::MoveRel(dx, dy) => vec![INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: *dx, dy: *dy, dwFlags: MOUSEEVENTF_MOVE, ..Default::default() } },
+        }],
+        // scan codes, so games (DirectInput / raw input) accept it; arrows and the like also need the extended flag
+        Ev::Vk(vk, down) => {
+            let scan = unsafe { MapVirtualKeyW(*vk as u32, MAPVK_VK_TO_VSC) } as u16;
+            let up = if *down { KEYBD_EVENT_FLAGS(0) } else { KEYEVENTF_KEYUP };
+            vec![if scan == 0 { key(*vk, 0, ext(*vk) | up) } else { key(0, scan, ext(*vk) | up | KEYEVENTF_SCANCODE) }]
         }
         Ev::Button(b, down, _) => {
             let f = match (b, down) {
@@ -634,27 +648,138 @@ fn ui_walk(window: Option<&str>) -> Result<Vec<El>, String> {
     Ok(mac_rows(&out))
 }
 
-#[cfg(not(windows))]
-fn post(e: &Ev) -> Result<(), String> {
-    const CG: &str = "ObjC.import('CoreGraphics'); function post(e) { $.CGEventPost(0, e); } \
-        function at() { return $.CGEventGetLocation($.CGEventCreate(null)); }";
-    let js = match e {
-        Ev::Move(x, y) => format!("{CG} post($.CGEventCreateMouseEvent(null, 5, {{x: {x}, y: {y}}}, 0));"),
-        Ev::Button(b, down, clicks) => {
-            let t = match (b, down) { (0, true) => 1, (0, false) => 2, (1, true) => 3, (1, false) => 4, (_, true) => 25, (_, false) => 26 };
-            format!("{CG} var e = $.CGEventCreateMouseEvent(null, {t}, at(), {b}); $.CGEventSetIntegerValueField(e, 1, {clicks}); post(e);")
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) fn post(_: &Ev) -> Result<(), String> {
+    Err("input is only supported on Windows and Mac".into())
+}
+
+#[cfg(target_os = "macos")]
+mod cg {
+    use std::ffi::c_void;
+    pub type Ref = *mut c_void;
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Point {
+        pub x: f64,
+        pub y: f64,
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        pub fn CGEventCreate(source: Ref) -> Ref;
+        pub fn CGEventGetLocation(e: Ref) -> Point;
+        pub fn CGEventCreateMouseEvent(source: Ref, ty: u32, pos: Point, button: u32) -> Ref;
+        pub fn CGEventCreateKeyboardEvent(source: Ref, key: u16, down: bool) -> Ref;
+        pub fn CGEventCreateScrollWheelEvent2(source: Ref, units: u32, count: u32, w1: i32, w2: i32, w3: i32) -> Ref;
+        pub fn CGEventKeyboardSetUnicodeString(e: Ref, len: usize, s: *const u16);
+        pub fn CGEventSetFlags(e: Ref, flags: u64);
+        pub fn CGEventSetIntegerValueField(e: Ref, field: u32, v: i64);
+        pub fn CGEventPost(tap: u32, e: Ref);
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        pub fn CFRelease(p: Ref);
+    }
+}
+
+/// UNCOMPILED and untested on a Mac: CoreGraphics events posted straight to the HID tap (kCGHIDEventTap = 0), no
+/// process per event. Modifier state is kept here (every event carries the held flags) because posting a bare
+/// modifier keycode doesn't set them for the apps.
+#[cfg(target_os = "macos")]
+pub(crate) fn post(e: &Ev) -> Result<(), String> {
+    use cg::*;
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::Relaxed};
+    static MODS: AtomicU64 = AtomicU64::new(0); // held modifier flags
+    static BTNS: AtomicU8 = AtomicU8::new(0); // held mouse buttons, one bit each (moves then go out as drags)
+    static SWALLOW: AtomicBool = AtomicBool::new(false); // the Space-up of a Win+Space turned into Ctrl+Space
+    const SHIFT: u64 = 0x20000;
+    const CTRL: u64 = 0x40000;
+    const ALT: u64 = 0x80000;
+    const CMD: u64 = 0x100000;
+    unsafe fn send(ev: Ref, flags: u64) {
+        if !ev.is_null() {
+            CGEventSetFlags(ev, flags);
+            CGEventPost(0, ev);
+            CFRelease(ev);
         }
-        Ev::Scroll(v, hz) => format!("{CG} post($.CGEventCreateScrollWheelEvent2(null, 1, 2, {v}, {hz}, 0));"),
-        Ev::Text(t) => format!("Application('System Events').keystroke({});", serde_json::to_string(t).unwrap_or_default()),
-        Ev::Key(mods, k) => {
-            let kc = code(k, true).ok_or("unknown key")?;
-            let flags: u64 = mods.iter().map(|m| match m.as_str() { "shift" => 0x20000, "ctrl" => 0x40000, "alt" => 0x80000, _ => 0x100000 }).sum();
-            format!("{CG} [true, false].forEach(function (d) {{ var e = $.CGEventCreateKeyboardEvent(null, {kc}, d); \
-                $.CGEventSetFlags(e, {flags}); post(e); }});")
+    }
+    unsafe fn at() -> Point {
+        let c = CGEventCreate(std::ptr::null_mut());
+        let p = CGEventGetLocation(c);
+        CFRelease(c);
+        p
+    }
+    unsafe fn key(kc: u16, down: bool, flags: u64) {
+        send(CGEventCreateKeyboardEvent(std::ptr::null_mut(), kc, down), flags);
+    }
+    let mods = MODS.load(Relaxed);
+    unsafe {
+        match e {
+            Ev::Move(..) | Ev::MoveRel(..) => {
+                let p = at();
+                let (x, y, dx, dy) = match *e {
+                    Ev::Move(x, y) => (x as f64, y as f64, x as f64 - p.x, y as f64 - p.y),
+                    Ev::MoveRel(dx, dy) => ((p.x + dx as f64).max(0.0), (p.y + dy as f64).max(0.0), dx as f64, dy as f64),
+                    _ => unreachable!(),
+                };
+                let b = BTNS.load(Relaxed);
+                let (ty, btn) = if b & 1 != 0 { (6, 0) } else if b & 2 != 0 { (7, 1) } else if b & 4 != 0 { (27, 2) } else { (5, 0) };
+                let ev = CGEventCreateMouseEvent(std::ptr::null_mut(), ty, Point { x, y }, btn);
+                if !ev.is_null() {
+                    CGEventSetIntegerValueField(ev, 4, dx as i64); // kCGMouseEventDeltaX, for games
+                    CGEventSetIntegerValueField(ev, 5, dy as i64);
+                }
+                send(ev, mods);
+            }
+            Ev::Button(b, down, clicks) => {
+                let ty = match (b, down) { (0, true) => 1, (0, false) => 2, (1, true) => 3, (1, false) => 4, (_, true) => 25, (_, false) => 26 };
+                let bit = 1u8 << (*b).min(2);
+                if *down { BTNS.fetch_or(bit, Relaxed); } else { BTNS.fetch_and(!bit, Relaxed); }
+                let ev = CGEventCreateMouseEvent(std::ptr::null_mut(), ty, at(), (*b).min(2) as u32);
+                if !ev.is_null() {
+                    CGEventSetIntegerValueField(ev, 1, *clicks as i64); // kCGMouseEventClickState
+                }
+                send(ev, mods);
+            }
+            Ev::Scroll(v, hz) => send(CGEventCreateScrollWheelEvent2(std::ptr::null_mut(), 1, 2, *v, *hz, 0), mods),
+            Ev::Text(t) => {
+                for ch in t.chars() {
+                    let mut u = [0u16; 2];
+                    let u = ch.encode_utf16(&mut u);
+                    for down in [true, false] {
+                        let ev = CGEventCreateKeyboardEvent(std::ptr::null_mut(), 0, down);
+                        if !ev.is_null() {
+                            CGEventKeyboardSetUnicodeString(ev, u.len(), u.as_ptr());
+                        }
+                        send(ev, 0);
+                    }
+                }
+            }
+            Ev::Key(m, k) => {
+                let kc = code(k, true).ok_or("unknown key")?;
+                let flags = m.iter().map(|m| match m.as_str() { "shift" => SHIFT, "ctrl" => CTRL, "alt" => ALT, _ => CMD }).sum();
+                key(kc, true, flags);
+                key(kc, false, flags);
+            }
+            Ev::Vk(vk, down) => {
+                let Some(kc) = crate::input::vk_to_mac(*vk) else { return Ok(()) };
+                let bit = match kc { 56 | 60 => SHIFT, 59 | 62 => CTRL, 58 | 61 => ALT, 55 | 54 => CMD, _ => 0 };
+                let mods = if *down { MODS.fetch_or(bit, Relaxed) | bit } else { MODS.fetch_and(!bit, Relaxed) & !bit };
+                if kc == 49 && mods & CMD != 0 && *down {
+                    // Win+Space: the Mac input-source switch is Ctrl+Space
+                    SWALLOW.store(true, Relaxed);
+                    key(59, true, CTRL);
+                    key(49, true, CTRL);
+                    key(49, false, CTRL);
+                    key(59, false, 0);
+                } else if kc == 49 && !*down && SWALLOW.swap(false, Relaxed) {
+                } else {
+                    key(kc, *down, mods);
+                }
+            }
+            Ev::Wait(_) => {}
         }
-        Ev::Wait(_) => return Ok(()),
-    };
-    osa(&js).map(|_| ())
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -114,7 +114,7 @@ impl HostHooks {
 impl Hooks for HostHooks {
     fn info(&self) -> Value {
         json!({"name": self.name, "solinear": 1, "os": if MAC { "mac" } else { "windows" }, "screens": screens::list(),
-               "ai_control": self.ai_allowed().0, "share": 1, "macs": apollo::macs(), "sleep": 1, "session": 1,
+               "ai_control": self.ai_allowed().0, "share": 1, "input": 1, "macs": apollo::macs(), "sleep": 1, "session": 1,
                "build": crate::updater::current(), "update": 1})
     }
     fn submit(&self, pin: &str, name: &str, ip: &str) -> bool {
@@ -200,6 +200,9 @@ impl Hooks for HostHooks {
         let c = self.app.cfg.lock().unwrap();
         let b = |k| c.get(k).and_then(Value::as_bool).unwrap_or(false);
         (b("ai_control"), b("ai_control") && b("ai_shell"))
+    }
+    fn input(&self, body: &Value) -> (u16, Value) {
+        crate::input::handle(crate::input::global(), body)
     }
     fn ai(&self, op: &str, body: &Value) -> (u16, Value) {
         {
