@@ -18,10 +18,15 @@ pub struct Status {
     pub ip: Option<String>,
 }
 
+#[allow(dead_code)] // path fields: for the UI to come
 pub struct Peer {
     pub name: String,
     pub ip: String,
     pub online: bool,
+    /// Path to the peer: `direct` and the DERP relay (code, name) when relayed. Old helpers: None.
+    pub direct: Option<bool>,
+    pub relay: Option<String>,
+    pub relay_name: Option<String>,
 }
 
 pub trait Net: Whois {
@@ -113,6 +118,12 @@ fn helper_exe() -> Option<PathBuf> {
 }
 
 impl Helper {
+    /// `ping` plus the relay (code, name) when the path is relayed; old helpers send none.
+    #[allow(dead_code)] // for the UI to come
+    pub fn ping_relay(&self, ip: &str) -> Result<(Option<String>, Option<String>), String> {
+        let v = self.ok("GET", &format!("/ping?ip={ip}"), None)?;
+        Ok((v["relay"].as_str().map(Into::into), v["relay_name"].as_str().map(Into::into)))
+    }
     pub fn start(login_server: Option<&str>) -> Result<Helper, String> {
         let exe = helper_exe().ok_or("The network helper (solinear-net) is missing. Reinstall Solinear.")?;
         let dir = store::data_dir();
@@ -184,6 +195,7 @@ impl Net for Helper {
         let v = self.ok("GET", "/status", None)?;
         Ok(v["peers"].as_array().into_iter().flatten().filter_map(|p| Some(Peer {
             name: p["name"].as_str()?.into(), ip: p["ip"].as_str()?.into(), online: p["online"] == true,
+            direct: p["direct"].as_bool(), relay: p["relay"].as_str().map(Into::into), relay_name: p["relay_name"].as_str().map(Into::into),
         })).collect())
     }
     fn ping(&self, ip: &str) -> Result<(bool, Option<f64>), String> {

@@ -97,11 +97,11 @@ Every control request needs `Authorization: Bearer <token>`, else 401. Errors: `
 
 | request | response |
 |---|---|
-| `GET /status` | `{state: "NeedsLogin"\|"Starting"\|"Running", auth_url: str\|null, self: {name, ip, login}\|null, peers: [{name, ip, online, os}]}` (`self` only when Running; `ip` = first 100.x IPv4; peers sorted by name) |
+| `GET /status` | `{state: "NeedsLogin"\|"Starting"\|"Running", auth_url: str\|null, self: {name, ip, login}\|null, peers: [{name, ip, online, os, direct: bool, relay: str\|null, relay_name: str\|null}]}` (`relay` = DERP region code and `relay_name` its long name, e.g. "hkg" / "Hong Kong", only while the path is relayed; a client must accept helpers without these three) (`self` only when Running; `ip` = first 100.x IPv4; peers sorted by name) |
 | `POST /login` | `{auth_url}`: starts interactive login if not Running (waits up to ~10s for the URL); `null` if already Running |
 | `POST /logout` | `{ok: true}`; also stops host and connect forwarding. Call `/login` afterwards for another account |
 | `GET /whois?ip=` | `{login: str\|null}` |
-| `GET /ping?ip=` | `{direct: bool, ms: num\|null}` (disco ping, 5s timeout; failure gives `false, null`) |
+| `GET /ping?ip=` | `{direct: bool, ms: num\|null, relay: str\|null, relay_name: str\|null}` (disco ping, 5s timeout; failure gives `false, null, null, null`; `relay`/`relay_name` as in `/status`, set only when relayed; older helpers omit them) |
 | `POST /host {enabled, owner, agent, secret}` | `{ok: true}`. Enabled: listens on the tailnet on TCP 57984/57989/57990/58010 and UDP 57998/57999/58000/58002, forwarding each to `127.0.0.1:<same port>`; peers whose login is not `owner` (case-insensitive; whois cached 60s per IP) are dropped. Also tailnet TCP 57980 = reverse proxy to `agent` (`host:port`) that deletes incoming `X-Solinear-*` headers and sets `X-Solinear-Login` (caller login, or empty) and `X-Solinear-Secret`. Non-owners are NOT blocked there: the agent decides (403). UDP: one local socket per remote ip:port, 60s idle timeout. `enabled:false` closes everything. Fails (500) if not on the tailnet yet or a port is taken |
 | `POST /connect {ip}` | `{ok: true}`: client side. Listens on `[::1]` (IPv6 only, so a local Apollo holding the IPv4 ports does not clash) on the same TCP/UDP ports and forwards over the tailnet to `<ip>:<same port>`. Replaces the previous target. Point Moonlight at `[::1]:57989` |
 | `POST /disconnect` | `{ok: true}` |
