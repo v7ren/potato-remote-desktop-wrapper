@@ -375,6 +375,32 @@ pub fn wait_until_streaming(since: std::time::SystemTime, timeout: Duration) -> 
     false
 }
 
+/// Automatic retries of a stream that dropped.
+pub const RECONNECTS: u32 = 3;
+
+/// Wait before retry number `tries + 1`. Only a stream that printed an `error ...` line (connection lost, a failed
+/// stage) is retried: moonlight-qt exits 0 either way, and prints no error line when the user quits (window close,
+/// Esc combo, toolbar) or the host ends the session gracefully.
+pub fn reconnect_delay(errored: bool, tries: u32) -> Option<Duration> {
+    if !errored {
+        return None;
+    }
+    [2, 5, 10].get(tries as usize).map(|s| Duration::from_secs(*s))
+}
+
+/// The connection line on a device card: "Direct · 14 ms", "Relayed through Hong Kong · 180 ms".
+pub fn path_text(direct: bool, relay_name: Option<&str>, ms: Option<f64>) -> String {
+    let mut s = match (direct, relay_name) {
+        (true, _) => "Direct".to_string(),
+        (false, Some(r)) if !r.is_empty() => format!("Relayed through {r}"),
+        _ => "Relayed".to_string(),
+    };
+    if let Some(m) = ms {
+        s += &format!(" · {} ms", m.round());
+    }
+    s
+}
+
 /// What the stream is doing, in words, for a patched Moonlight's "stage <name>" line (moonlight-common-c's names).
 pub fn stage_text(stage: &str) -> &'static str {
     match stage {
@@ -579,6 +605,21 @@ mod tests {
         assert_eq!(alt_tab_vk("mac", true), Some(0xA2)); // Ctrl, which the host turns into Cmd
         assert_eq!(alt_tab_vk("mac", false), Some(0x5B)); // Win = Cmd on a Mac
         assert_eq!(alt_tab_vk("windows", true), None);
+    }
+
+    #[test]
+    fn only_an_error_line_gets_retried_three_times() {
+        assert_eq!(reconnect_delay(false, 0), None); // user quit
+        assert_eq!(reconnect_delay(true, 0), Some(Duration::from_secs(2)));
+        assert_eq!(reconnect_delay(true, 2), Some(Duration::from_secs(10)));
+        assert_eq!(reconnect_delay(true, RECONNECTS), None);
+    }
+
+    #[test]
+    fn connection_line() {
+        assert_eq!(path_text(true, None, Some(14.0)), "Direct · 14 ms");
+        assert_eq!(path_text(false, Some("Hong Kong"), Some(180.0)), "Relayed through Hong Kong · 180 ms");
+        assert_eq!(path_text(false, None, None), "Relayed");
     }
 
     #[test]

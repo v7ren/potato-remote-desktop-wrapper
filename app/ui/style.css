@@ -157,6 +157,18 @@ main { flex: 1; overflow-y: auto; position: relative; }
 kbd { font: inherit; padding: 1px 5px; border: 1px solid #333; color: var(--text); }
 .about { font-size: 18px; margin-bottom: 6px; }
 
+/* device menu and confirm */
+.kebab-wrap { position: relative; align-self: flex-start; }
+.kebab { padding: 2px 8px; border: 1px solid transparent; background: none; color: #888; font-size: 16px; line-height: 1; }
+.kebab:hover { color: #fff; border-color: #444; }
+.menu { position: absolute; right: 0; top: 100%; z-index: 20; min-width: 130px; background: #0d0d0d; border: 1px solid var(--border-hi); box-shadow: 0 12px 32px rgba(0, 0, 0, .6); }
+.menu button { display: block; width: 100%; padding: 8px 12px; border: 0; background: none; color: #ccc; font: 12px "JetBrains Mono", monospace; text-align: left; }
+.menu button:hover { background: var(--well); color: #fff; }
+.modal { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; background: rgba(0, 0, 0, .6); }
+.dlg { min-width: 280px; padding: 20px; background: #0d0d0d; border: 1px solid var(--border-hi); }
+.dlg p { margin: 0 0 8px; }
+.dlg .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+
 /* toasts */
 #toasts { position: fixed; top: 20px; right: 20px; z-index: 50; display: grid; gap: 8px; pointer-events: none; }
 .toast { display: flex; align-items: center; gap: 12px; min-width: 260px; padding: 12px 16px; background: #0d0d0d; border: 1px solid var(--border-hi); font: 12px "JetBrains Mono", monospace; box-shadow: 0 12px 32px rgba(0, 0, 0, .6); animation: tin .2s ease-out; }

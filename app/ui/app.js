@@ -147,7 +147,12 @@ $("switchBtn").onclick = async () => {
 async function loadHosts(force) {
   let list;
   try { list = await invoke("hosts"); live = await invoke("session"); } catch (e) { return; }
-  const sig = JSON.stringify([list, live]);
+  for (const [ip, r] of restarts) {
+    const up = list.some(x => x.ip === ip && x.online);
+    if (!up) r.down = true;
+    else if (r.down || Date.now() - r.at > 300000) restarts.delete(ip);  // answers again (or gave up waiting)
+  }
+  const sig = JSON.stringify([list, live, [...restarts.keys()]]);
   if (sig === hostSig && !force) return;   // don't rebuild (and steal focus) when nothing changed
   hostSig = sig;
   $("navCount").textContent = pad2(list.length);
@@ -167,6 +172,39 @@ $("scanBtn").onclick = async (e) => {
   b.disabled = false;
 };
 
+// ip -> {down}: hosts we restarted, shown as "Restarting…" until they have gone down and answer again
+const restarts = new Map();
+const hostMenu = (host) => {
+  const items = [["restart", "Restart"], ["shutdown", "Shut down"], ...(host.sleep === 1 ? [["sleep", "Sleep"]] : [])];
+  const pop = h("div.menu", { hidden: true }, items.map(([act, label]) =>
+    Object.assign(h("button", { role: "menuitem" }, label), { onclick: () => { pop.hidden = true; confirmAct(host, act, label); } })));
+  const b = h("button.kebab", { "aria-label": `${host.name} actions`, "aria-haspopup": "menu", title: "Restart, shut down" }, "⋮");
+  b.onclick = (e) => { e.stopPropagation(); const open = pop.hidden; closeMenus(); pop.hidden = !open; };
+  return h("div.kebab-wrap", {}, b, pop);
+};
+const closeMenus = () => { for (const m of document.querySelectorAll(".menu")) m.hidden = true; };
+addEventListener("click", closeMenus);
+function confirmAct(host, act, label) {
+  const close = () => back.remove();
+  const yes = h("button.btn", {}, label.toUpperCase());
+  const back = h("div.modal", {}, h("div.dlg", { role: "alertdialog", "aria-label": `${label} ${host.name}` },
+    h("p", {}, `${label} ${host.name}?`),
+    h("p.muted.tiny", {}, act === "restart" ? "Anything unsaved on it may be lost." : act === "shutdown" ? "You can wake it again from here if you have a Waker." : "It wakes again from here."),
+    h("div.row", {}, Object.assign(h("button.btn-line", {}, "Cancel"), { onclick: close }), yes)));
+  yes.onclick = async () => {
+    close();
+    try {
+      await invoke("host_action", { ip: host.ip, name: act });
+      if (act === "restart") restarts.set(host.ip, { down: false, at: Date.now() });
+      toast(act === "restart" ? `Restarting ${host.name}…` : `${label} sent to ${host.name}.`);
+      loadHosts(true);
+    } catch (e) { toast(`Couldn't ${label.toLowerCase()} ${host.name}: ${e}`); }
+  };
+  back.onclick = (e) => e.target === back && close();
+  document.body.append(back);
+  yes.focus();
+}
+
 function hostCard(host) {
   const ui = hostUi.get(host.ip) || {};
   hostUi.set(host.ip, ui);
@@ -175,7 +213,8 @@ function hostCard(host) {
   const streaming = live && live.ip === host.ip;
   if (streaming && live.screen && screens[live.screen - 1]) ui.screen = screens[live.screen - 1].id;  // show what's on screen
 
-  const badge = host.online ? `${host.direct ? "Direct" : "Relayed"}${host.ms != null ? ` · ${host.ms}ms` : ""}` : host.wakeable ? "Asleep" : "Offline";
+  const restarting = restarts.has(host.ip);
+  const badge = restarting ? "Restarting…" : host.online ? (host.path || `${host.direct ? "Direct" : "Relayed"}${host.ms != null ? ` · ${host.ms} ms` : ""}`) : host.wakeable ? "Asleep" : "Offline";
   const pick = screens.length > 1
     ? h("div.seg.sm", { role: "group", "aria-label": "Screen" }, screens.map((s, i) => {
         const b = h("button", { "aria-pressed": String(s.id === ui.screen), title: `${s.w}×${s.h}${s.primary ? " · main" : ""}` }, `Screen ${i + 1}`);
@@ -201,9 +240,10 @@ function hostCard(host) {
   };
   ui.repaint = () => paint();
   const btn = h("button.btn" + (streaming ? ".stop" : ""), {});
+  const menu = host.online && !restarting ? hostMenu(host) : null;
   const wake = !host.online && host.wakeable;  // asleep, and a Solinear Waker is home to wake it
   const paint = () => {
-    btn.disabled = !streaming && ((!host.online && !wake) || !!ui.busy);
+    btn.disabled = !streaming && ((!host.online && !wake) || !!ui.busy || restarting);
     btn.replaceChildren(...(streaming ? ["DISCONNECT"] : ui.busy ? [h("span.spin"), wake ? "WAKING" : "CONNECTING"]
       : wake ? [icon("i-play"), "WAKE"] : [icon("i-play"), "PLAY"]));
     const step = streaming ? live.stage : ui.busy ? ui.stage : null;  // what the connection is doing right now
@@ -238,7 +278,8 @@ function hostCard(host) {
         h("div.nm", {}, h("span.led" + (streaming ? ".red.pulse" : host.online ? ".on" : ""), { title: streaming ? "Streaming" : host.online ? "Online" : "Offline" }), h("b", { title: host.name }, host.name),
           streaming && h("span.tag.live", {}, live.stage ? "CONNECTING" : "STREAMING"),
           host.this_device && h("span.tag", { title: "The PC you're using now. Streaming it shows a screen inside a screen: handy only for testing." }, "THIS DEVICE")),
-        h("span.badge", {}, badge))),
+        h("span.badge", {}, badge)),
+      menu),
     h("div.bottom", {}, pick, btn),
     stage,
     sendRow,

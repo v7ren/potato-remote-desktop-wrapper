@@ -4,8 +4,9 @@
   let st = { signed_in: false, account: "you@example.com", device_name: "Laptop", is_host: false, can_host: true, mac: false, missing: [], error: null, start_at_login: false };
   let settings = { quality: "auto", display_mode: "borderless", reverse_scroll: false, match_keys: true, ai_control: false, ai_shell: false, privacy_blackout: false, privacy_lock: false, notify_connect: true };
   const hosts = [
-    { name: "Gaming-PC", ip: "100.64.0.2", os: "windows", online: true, direct: true, ms: 12, this_device: true, share: 1,
+    { name: "Gaming-PC", ip: "100.64.0.2", os: "windows", online: true, direct: true, ms: 12, path: "Direct · 12 ms", sleep: 1, this_device: true, share: 1,
       screens: [{ id: "\\\\.\\DISPLAY1", name: "Display 1", w: 2560, h: 1440, primary: true }, { id: "\\\\.\\DISPLAY2", name: "Display 2", w: 1920, h: 1080, primary: false }] },
+    { name: "Office PC", ip: "100.64.0.4", os: "windows", online: true, direct: false, ms: 180, path: "Relayed through Hong Kong · 180 ms", screens: [{ id: "1", name: "Display 1", w: 1920, h: 1080, primary: true }] },
     { name: "Studio Mac", ip: "100.64.0.3", os: "mac", online: false, wakeable: true, direct: false, ms: null, screens: [{ id: "1", name: "Built-in", w: 3024, h: 1964, primary: true }] },
   ];
   const q = new URLSearchParams(location.search);
@@ -27,6 +28,7 @@
     set_hosting: ({ enabled }) => { st.is_host = enabled; return { ...st }; },
     set_autostart: ({ enabled }) => { st.start_at_login = enabled; return { ...st }; },
     hosts: () => hosts,
+    host_action: () => ({ status: true }),
     settings: () => settings,
     save_settings: (s) => (settings = s),
     advanced: () => adv,

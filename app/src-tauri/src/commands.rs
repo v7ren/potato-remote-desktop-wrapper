@@ -36,6 +36,9 @@ struct Session {
     stage: Option<String>,
     /// gaming mode (captured mouse), as the patched Moonlight reports it
     gaming: bool,
+    /// moonlight printed an `error` line: the stream is retried when it ends (moonlight::reconnect_delay)
+    errored: bool,
+    tries: u32,
 }
 
 pub struct App {
@@ -290,6 +293,9 @@ impl App {
 
     fn on_stream_line(self: &Arc<Self>, id: u64, line: &str) {
         if let Some(e) = line.strip_prefix("error ") {
+            if let Some(s) = self.session.lock().unwrap().as_mut().filter(|s| s.id == id) {
+                s.errored = true;
+            }
             return self.toast(&format!("Stream error: {e}")); // Moonlight's own message, otherwise never seen
         }
         if line == "toolbar more" {
@@ -298,12 +304,14 @@ impl App {
         let mut g = self.session.lock().unwrap();
         let Some(s) = g.as_mut().filter(|s| s.id == id) else { return };
         if let Some(stage) = line.strip_prefix("stage ") {
-            s.stage = Some(moonlight::stage_text(stage).into());
+            let text = moonlight::stage_text(stage);
+            s.stage = Some(if s.tries > 0 { format!("Reconnecting ({}/{}) · {text}", s.tries, moonlight::RECONNECTS) } else { text.into() });
             drop(g);
             return self.emit("session-changed", ());
         }
         if line == "streaming" {
             s.stage = None;
+            s.tries = 0;
             drop(g);
             return self.emit("session-changed", ());
         }
@@ -542,9 +550,11 @@ impl App {
                 let mut info = moonlight::agent_info(&*self.net, &p.ip)?;
                 info["screens"] = json!(screens::from_info(&info)); // every screen gets an id the UI can pick
                 let (direct, ms) = self.net.ping(&p.ip).unwrap_or((false, None));
+                let direct = p.direct.unwrap_or(direct); // /status knows the path; ping is for the ms
                 info["ip"] = p.ip.clone().into();
                 info["online"] = true.into();
                 info["direct"] = direct.into();
+                info["path"] = moonlight::path_text(direct, p.relay_name.as_deref(), ms.map(|m| m.round())).into();
                 info["ms"] = ms.map(|m| m.round()).into();
                 if info["name"].is_null() {
                     info["name"] = p.name.clone().into();
@@ -823,7 +833,7 @@ impl App {
             id, ip, addr, name, os: info["os"].as_str().unwrap_or("windows").into(), screens,
             current_screen: chosen.map(|c| c.id).unwrap_or_default(), opts, child, ctl,
             stage: in_stream_toolbar.then(|| "Opening the stream".to_string()),
-            gaming: false,
+            gaming: false, errored: false, tries: 0,
         });
         drop(slot);
         if let Some(n) = live {
@@ -872,20 +882,30 @@ impl App {
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(1));
             let mut g = app.session.lock().unwrap();
-            match g.as_mut() {
-                Some(s) if s.id == id => {
-                    if s.child.try_wait().ok().flatten().is_some() {
-                        *g = None;
-                        drop(g);
-                        app.net.disconnect();
-                        app.emit("stream-ended", ()); // the toolbar window closes itself on this
-                        app.emit("session-changed", ());
-                        app.sync_tray_session();
-                        break;
-                    }
-                }
-                _ => break,
+            let Some(s) = g.as_mut().filter(|s| s.id == id) else { break };
+            if s.child.try_wait().ok().flatten().is_none() {
+                continue;
             }
+            if let Some(wait) = moonlight::reconnect_delay(s.errored, s.tries) {
+                s.tries += 1;
+                s.errored = false;
+                s.stage = Some(format!("Reconnecting ({}/{})", s.tries, moonlight::RECONNECTS));
+                drop(g);
+                app.emit("session-changed", ());
+                std::thread::sleep(wait);
+                g = app.session.lock().unwrap();
+                let Some(s) = g.as_mut().filter(|s| s.id == id) else { break }; // the user ended it meanwhile
+                if app.respawn(s).is_ok() {
+                    continue;
+                }
+            }
+            *g = None;
+            drop(g);
+            app.net.disconnect();
+            app.emit("stream-ended", ()); // the toolbar window closes itself on this
+            app.emit("session-changed", ());
+            app.sync_tray_session();
+            break;
         });
         self.emit("session-changed", ());
         self.sync_tray_session();
@@ -996,6 +1016,15 @@ impl App {
         Ok(v)
     }
 
+    /// A device card's menu: restart, shut down or sleep a host, no stream needed.
+    pub fn host_action(self: &Arc<Self>, ip: String, name: String) -> R {
+        let (code, v) = moonlight::agent_post(&*self.net, &ip, "/action", json!({"action": name}))?;
+        if code != 200 {
+            return Err(v["error"].as_str().unwrap_or("The host refused.").into());
+        }
+        Ok(v)
+    }
+
     pub fn toolbar_end(self: &Arc<Self>) -> R {
         if let Some(mut s) = self.session.lock().unwrap().take() {
             let _ = s.child.kill();
@@ -1072,6 +1101,7 @@ commands! {
     set_hosting(enabled: bool);
     hosts();
     wake(ip: String);
+    host_action(ip: String, name: String);
     settings();
     save_settings(quality: String, display_mode: String, reverse_scroll: bool, match_keys: bool,
                   privacy_blackout: bool, privacy_lock: bool, notify_connect: bool);
