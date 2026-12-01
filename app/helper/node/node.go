@@ -124,8 +124,16 @@ func forwardUDP(pc net.PacketConn, dial dialFunc, target string, allow allowFunc
 
 // agentProxy forwards to target, replacing any caller-supplied X-Solinear-* headers. who gives the caller's
 // login and device name ("" when unknown).
+// keepAliveTransport keeps 8 idle connections per host: Go's default is 2, and the phone's pad sends 3 requests
+// at once, so the rest would each open (and drop) a new connection.
+func keepAliveTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.MaxIdleConnsPerHost = 8
+	return t
+}
+
 func agentProxy(target *url.URL, secret string, who func(*http.Request) (string, string)) http.Handler {
-	return &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
+	return &httputil.ReverseProxy{Transport: keepAliveTransport(), Rewrite: func(pr *httputil.ProxyRequest) {
 		pr.SetURL(target)
 		h := pr.Out.Header
 		for k := range h {
@@ -679,7 +687,9 @@ func Start(o Options) (*Node, error) {
 		srv.Close()
 		return nil, err
 	}
-	a := &app{srv: srv, lc: lc, hc: srv.HTTPClient(), whoisCache: map[string]whoisEntry{}}
+	hc := srv.HTTPClient()
+	hc.Transport.(*http.Transport).MaxIdleConnsPerHost = 8 // see keepAliveTransport
+	a := &app{srv: srv, lc: lc, hc: hc, whoisCache: map[string]whoisEntry{}}
 	go http.Serve(ln, requireToken(o.Token, a.routes()))
 	return &Node{Addr: ln.Addr(), a: a, ln: ln}, nil
 }

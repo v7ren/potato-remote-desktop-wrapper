@@ -143,6 +143,15 @@ or `400 {error}`. Keys and buttons still held 2 s after the last request are rel
 Win+Space = Ctrl+Space) and posts CoreGraphics events (control.rs, uncompiled until a Mac builds it; AI `act` uses it too).
 `/info` says `"input": 1`.
 
+Smooth, ordered input: a request may add `sid` (string, at most 64 chars, random per pad session) and `seq` (integer, 1, 2, 3...
+per session). The phone keeps up to 3 requests in flight and sends every ~8 ms while there is input. The host applies a
+session's batches in seq order: an early batch waits up to 50 ms for the missing one, then is applied anyway; a batch with
+`seq` at or below the last applied one is dropped (still answered `200`). A bad `seq`/`sid` is `400`. Requests without `seq`
+(older phones) are applied in arrival order. The reply comes once the events are queued; a worker thread injects them. A
+move bigger than 3 px is split into 4 sub-moves 3 ms apart (the parts add up exactly), and a key, button or scroll after a
+move waits until that move's last part is applied. The helper keeps 8 idle connections per host on the phone-to-host path
+(phone helper -> host helper -> agent loopback), so 3 parallel requests reuse connections.
+
 ## Clipboard and files
 
 Every host agent also answers its owner's other devices on `POST /clip/get` (`{text}`), `/clip/set` (`{text}`) and
