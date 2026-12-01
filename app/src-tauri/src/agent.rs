@@ -28,7 +28,7 @@ pub trait Hooks: Send + Sync {
     fn ai_allowed(&self) -> (bool, bool) {
         (false, false)
     }
-    /// `op` is "screenshot", "act" or "run", already allowed.
+    /// `op` is one of AI_OPS, already allowed.
     fn ai(&self, _op: &str, _body: &Value) -> (u16, Value) {
         err(404, "not found")
     }
@@ -48,6 +48,10 @@ const SHARE: [&str; 3] = ["clip/get", "clip/set", "file/put"];
 pub fn body_cap(path: &str) -> usize {
     if path == "/file/put" || path == "/clip/set" { crate::files::MAX_UPLOAD_BODY } else { MAX_BODY }
 }
+
+/// What AI agents may ask of a host (control.rs); the SHELL_OPS also need the "run commands" switch.
+pub const AI_OPS: [&str; 10] = ["screenshot", "zoom", "act", "run", "job/start", "job/poll", "ui/tree", "ui/click", "ui/type", "ui/find"];
+pub const SHELL_OPS: [&str; 3] = ["run", "job/start", "job/poll"];
 
 pub const ACTIONS: [&str; 10] = ["lock", "signout", "restart", "shutdown", "sleep", "explorer", "taskmgr", "control", "hotcorners-off", "hotcorners-on"];
 
@@ -69,7 +73,7 @@ impl Agent {
         if method == "GET" && path == "/info" {
             return (200, self.hooks.info());
         }
-        let ai = path.strip_prefix("/ai/").filter(|op| ["screenshot", "act", "run"].contains(op));
+        let ai = path.strip_prefix("/ai/").filter(|op| AI_OPS.contains(op));
         let share = path.strip_prefix('/').filter(|op| SHARE.contains(op));
         if method != "POST" || (ai.is_none() && share.is_none() && !["/pair", "/cancel", "/action", "/keys", "/screen", "/session"].contains(&path)) {
             return err(404, "not found");
@@ -92,7 +96,7 @@ impl Agent {
         }
         if let Some(op) = ai {
             let (control, shell) = self.hooks.ai_allowed();
-            if !control || (op == "run" && !shell) {
+            if !control || (SHELL_OPS.contains(&op) && !shell) {
                 let what = if control { "AI agents may not run commands" } else { "AI control is off" };
                 return err(403, &format!("{what} on this computer. Turn it on in Solinear's settings there."));
             }
@@ -275,14 +279,21 @@ mod tests {
         assert_eq!(t.post("/ai/screenshot", json!({})).0, 200);
         assert_eq!(t.post("/ai/act", json!({"actions": []})).0, 200);
         assert_eq!(t.post("/ai/run", json!({"command": "x"})).0, 403); // commands are a separate switch
+        assert_eq!(t.post("/ai/job/start", json!({"command": "x"})).0, 403);
+        assert_eq!(t.post("/ai/ui/tree", json!({})).0, 200);
         *t.fake.ai.lock().unwrap() = (true, true);
         assert_eq!(t.post("/ai/run", json!({"command": "x"})).0, 200);
+        for op in ["zoom", "ui/click", "ui/type", "ui/find"] {
+            assert_eq!(t.post(&format!("/ai/{op}"), json!({})).0, 200);
+        }
+        assert_eq!(t.post("/ai/job/start", json!({"command": "x"})).0, 200);
+        assert_eq!(t.post("/ai/job/poll", json!({"id": "x"})).0, 200);
         assert_eq!(t.post("/ai/format", json!({})).0, 404);
         t.who(Some("someone@else.com"));
         assert_eq!(t.post("/ai/run", json!({"command": "x"})).0, 403); // never another account
         t.who(None);
         assert_eq!(t.post("/ai/screenshot", json!({})).0, 403);
-        assert_eq!(t.log(), ["ai:screenshot", "ai:act", "ai:run"]);
+        assert_eq!(t.log(), ["ai:screenshot", "ai:act", "ai:ui/tree", "ai:run", "ai:zoom", "ai:ui/click", "ai:ui/type", "ai:ui/find", "ai:job/start", "ai:job/poll"]);
         let big = "x".repeat(MAX_BODY + 10);
         t.who(Some("owner@gmail.com"));
         assert_eq!(t.post("/ai/act", json!({"actions": [{"kind": "type", "text": big}]})).0, 413);

@@ -6,8 +6,10 @@
 //! and are mapped back onto the screen here, so the caller never needs to know the screen's real size.
 use crate::screens::Screen;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::Read;
 use std::process::{Command, Stdio};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const MAX_W: u32 = 1366;
@@ -24,6 +26,22 @@ pub fn to_screen(x: f64, y: f64, s: &Screen) -> (i32, i32) {
     let cx = x.clamp(0.0, sw as f64 - 1.0) * s.w as f64 / sw as f64;
     let cy = y.clamp(0.0, sh as f64 - 1.0) * s.h as f64 / sh as f64;
     (s.x + cx.round() as i32, s.y + cy.round() as i32)
+}
+
+/// A desktop point -> the screenshot's pixels (the reverse of to_screen).
+pub fn to_shot(x: i32, y: i32, s: &Screen) -> (i32, i32) {
+    let (sw, sh) = fit(s.w, s.h);
+    (((x - s.x) as i64 * sw as i64 / s.w.max(1) as i64) as i32, ((y - s.y) as i64 * sh as i64 / s.h.max(1) as i64) as i32)
+}
+
+/// A box of the screenshot (x, y, w, h in its pixels) -> (x, y, w, h) on the screen itself, clamped onto it.
+pub fn crop_region(x: f64, y: f64, w: f64, h: f64, s: &Screen) -> (i32, i32, u32, u32) {
+    let (sw, sh) = fit(s.w, s.h);
+    let (kx, ky) = (s.w as f64 / sw as f64, s.h as f64 / sh as f64);
+    let (x0, y0) = (x.clamp(0.0, sw as f64 - 1.0).round(), y.clamp(0.0, sh as f64 - 1.0).round());
+    let (x1, y1) = ((x + w).clamp(x0 + 1.0, sw as f64).round(), (y + h).clamp(y0 + 1.0, sh as f64).round());
+    let (rx, ry) = ((x0 * kx).round() as i32, (y0 * ky).round() as i32);
+    (rx, ry, (((x1 - x0) * kx).round() as u32).clamp(1, s.w - rx as u32), (((y1 - y0) * ky).round() as u32).clamp(1, s.h - ry as u32))
 }
 
 #[derive(Debug, PartialEq)]
@@ -153,11 +171,34 @@ pub fn target(output_name: Option<&str>) -> Screen {
         .cloned().unwrap_or(Screen { id: String::new(), name: String::new(), w: 1920, h: 1080, primary: true, x: 0, y: 0, hz: 0 })
 }
 
+/// `scale`: screen pixels per screenshot pixel (1 unless the screen is wider than MAX_W), so a caller can tell
+/// the real size of what it sees.
 pub fn screenshot(screen: &Screen) -> Result<Value, String> {
-    use base64::Engine;
     let (w, h) = fit(screen.w, screen.h);
-    let png = capture_png(screen, w, h)?;
-    Ok(json!({"image": base64::engine::general_purpose::STANDARD.encode(png), "mime": "image/png", "width": w, "height": h, "screen": screen.name}))
+    let mut v = shot(screen, (0, 0, screen.w, screen.h), w, h)?;
+    v["screen_width"] = screen.w.into();
+    v["screen_height"] = screen.h.into();
+    Ok(v)
+}
+
+fn shot(screen: &Screen, region: (i32, i32, u32, u32), w: u32, h: u32) -> Result<Value, String> {
+    use base64::Engine;
+    let png = capture_png(screen, region, w, h)?;
+    Ok(json!({"image": base64::engine::general_purpose::STANDARD.encode(png), "mime": "image/png", "width": w, "height": h, "screen": screen.name,
+              "scale": (region.2 as f64 / w as f64 * 1000.0).round() / 1000.0}))
+}
+
+/// A crop of the screenshot at the screen's real resolution (at most MAX_W wide). `x`/`y` say where the crop sits in
+/// the screenshot; `scale` is screen pixels per image pixel.
+pub fn zoom(screen: &Screen, b: &Value) -> Result<Value, String> {
+    let n = |k: &str| b[k].as_f64().ok_or(format!("{k} must be a number"));
+    let r = crop_region(n("x")?, n("y")?, n("w")?, n("h")?, screen);
+    let (w, h) = fit(r.2, r.3);
+    let mut v = shot(screen, r, w, h)?;
+    let (x, y) = to_shot(screen.x + r.0, screen.y + r.1, screen);
+    v["x"] = x.into();
+    v["y"] = y.into();
+    Ok(v)
 }
 
 pub fn act(events: &[Ev]) -> Result<(), String> {
@@ -174,6 +215,138 @@ pub fn act(events: &[Ev]) -> Result<(), String> {
 }
 
 const OUT_CAP: usize = 32 << 10;
+
+// --- Jobs: commands that outlive one request (fleet tasks). Kept in memory: an app restart loses them. -------
+struct Job {
+    started: Instant,
+    res: Option<Value>,
+}
+
+static JOBS: LazyLock<Mutex<HashMap<String, Job>>> = LazyLock::new(Mutex::default);
+const MAX_JOBS: usize = 64;
+pub const MAX_JOB_SECS: u64 = 1800;
+
+/// Starts `cmd` in the background (at most MAX_JOB_SECS) and returns `{id}`.
+pub fn job_start(cmd: &str, timeout_s: u64) -> Result<Value, String> {
+    if cmd.trim().is_empty() {
+        return Err("command missing".into());
+    }
+    let mut jobs = JOBS.lock().unwrap();
+    if jobs.len() >= MAX_JOBS {
+        let oldest = jobs.iter().filter(|(_, j)| j.res.is_some()).min_by_key(|(_, j)| j.started).map(|(k, _)| k.clone());
+        jobs.remove(&oldest.ok_or("too many commands are running here")?);
+    }
+    let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+    jobs.insert(id.clone(), Job { started: Instant::now(), res: None });
+    let (cmd, key) = (cmd.to_string(), id.clone());
+    std::thread::spawn(move || {
+        let r = run(&cmd, Duration::from_secs(timeout_s.clamp(1, MAX_JOB_SECS)));
+        if let Some(j) = JOBS.lock().unwrap().get_mut(&key) {
+            j.res = Some(r);
+        }
+    });
+    Ok(json!({"id": id}))
+}
+
+/// `{done, exit_code, stdout_tail, stderr_tail, timed_out}`; an id this app doesn't know (it restarted) is `{done, lost}`.
+pub fn job_poll(id: &str) -> Value {
+    match JOBS.lock().unwrap().get(id) {
+        None => json!({"done": true, "lost": true, "error": "This job is gone (Solinear restarted on that computer, or it never started)."}),
+        Some(Job { res: None, .. }) => json!({"done": false}),
+        Some(Job { res: Some(r), .. }) => json!({"done": true, "exit_code": r["exit_code"], "stdout_tail": r["stdout"], "stderr_tail": r["stderr"],
+                                                 "timed_out": r["timed_out"], "error": r["error"]}),
+    }
+}
+
+// --- The window's accessibility tree: what is on screen by name, so the AI needn't guess pixels ----------------
+/// One element, in desktop pixels. Its id is its place in the walk (parents before children).
+#[derive(Debug, PartialEq)]
+pub struct El {
+    pub depth: usize,
+    pub role: String,
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+const MAX_DEPTH: usize = 12;
+const MAX_EL: usize = if cfg!(windows) { 400 } else { 150 }; // the Mac walk asks one question per property: slow
+
+/// UI Automation's control type id -> a short lowercase role.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn role_name(control_type: i32) -> String {
+    const ROLES: [&str; 41] = ["button", "calendar", "checkbox", "combobox", "edit", "link", "image", "listitem", "list", "menu", "menubar",
+        "menuitem", "progressbar", "radiobutton", "scrollbar", "slider", "spinner", "statusbar", "tab", "tabitem", "text", "toolbar",
+        "tooltip", "tree", "treeitem", "custom", "group", "thumb", "datagrid", "dataitem", "document", "splitbutton", "window", "pane",
+        "header", "headeritem", "table", "titlebar", "separator", "semanticzoom", "appbar"];
+    ROLES.get((control_type - 50000) as usize).unwrap_or(&"other").to_string()
+}
+
+/// Whether an element is worth listing: sized, and named or something you type into or tick.
+fn worth_listing(e: &El) -> bool {
+    e.w > 0 && e.h > 0 && (!e.name.trim().is_empty() || ["edit", "checkbox", "combobox", "radiobutton", "slider", "textfield", "textarea"].contains(&e.role.as_str()))
+}
+
+/// The Mac walk's JSON rows `[depth, "AXRole", name, x, y, w, h]` -> elements.
+#[cfg_attr(windows, allow(dead_code))]
+fn mac_rows(json: &str) -> Vec<El> {
+    let rows: Vec<Value> = serde_json::from_str(json).unwrap_or_default();
+    rows.iter().filter_map(|r| {
+        let n = |i: usize| r[i].as_f64().map(|v| v.round() as i32);
+        let role = r[1].as_str()?.trim_start_matches("AX").to_lowercase();
+        Some(El { depth: r[0].as_u64()? as usize, role, name: r[2].as_str()?.chars().take(100).collect(), x: n(3)?, y: n(4)?, w: n(5)?, h: n(6)? })
+    }).filter(worth_listing).collect()
+}
+
+/// An element as the caller sees it: the screenshot's pixels.
+fn el_json(id: usize, e: &El, s: &Screen) -> Value {
+    let ((x, y), (x2, y2)) = (to_shot(e.x, e.y, s), to_shot(e.x + e.w, e.y + e.h, s));
+    json!({"id": id, "role": e.role, "name": e.name, "x": x, "y": y, "w": x2 - x, "h": y2 - y})
+}
+
+fn walk(b: &Value) -> Result<Vec<El>, String> {
+    ui_walk(b["window"].as_str().filter(|w| !w.is_empty()))
+}
+
+/// The element a call means: by `id` (from ui_tree), else by `name` (exact beats partial, any case), narrowed by `role`.
+fn pick_el<'a>(els: &'a [El], b: &Value) -> Result<(usize, &'a El), String> {
+    if let Some(id) = b["id"].as_u64() {
+        return els.get(id as usize).map(|e| (id as usize, e)).ok_or("No element has that id: the window changed, ask ui_tree again.".into());
+    }
+    let name = b["name"].as_str().filter(|n| !n.is_empty()).ok_or("Say which element: id or name.")?.to_lowercase();
+    let role = b["role"].as_str().map(str::to_lowercase);
+    let by = |exact: bool| els.iter().enumerate().find(|(_, e)| {
+        let n = e.name.to_lowercase();
+        role.as_ref().is_none_or(|r| e.role == *r) && if exact { n == name } else { n.contains(&name) }
+    });
+    by(true).or_else(|| by(false)).ok_or(format!("No element named {name:?} in this window. ui_tree shows what's there."))
+}
+
+pub fn ui_tree(b: &Value, s: &Screen) -> Result<Value, String> {
+    let depth = b["max_depth"].as_u64().unwrap_or(MAX_DEPTH as u64) as usize;
+    let list: Vec<Value> = walk(b)?.iter().enumerate().filter(|(_, e)| e.depth < depth).map(|(i, e)| el_json(i, e, s)).collect();
+    Ok(json!({"count": list.len(), "elements": list}))
+}
+
+pub fn ui_find(b: &Value, s: &Screen) -> Result<Value, String> {
+    let t = b["text"].as_str().filter(|t| !t.is_empty()).ok_or("text missing")?.to_lowercase();
+    let list: Vec<Value> = walk(b)?.iter().enumerate().filter(|(_, e)| e.name.to_lowercase().contains(&t)).take(30).map(|(i, e)| el_json(i, e, s)).collect();
+    Ok(json!({"count": list.len(), "matches": list}))
+}
+
+/// Click the middle of the element; with `text`, then type it (after any text already there).
+pub fn ui_click(b: &Value, s: &Screen, text: Option<&str>) -> Result<Value, String> {
+    let els = walk(b)?;
+    let (i, e) = pick_el(&els, b)?;
+    let mut ev = vec![Ev::Move(e.x + e.w / 2, e.y + e.h / 2), Ev::Button(0, true, 1), Ev::Button(0, false, 1)];
+    if let Some(t) = text {
+        ev.extend([Ev::Wait(150), Ev::Text(t.to_string())]);
+    }
+    act(&ev)?;
+    Ok(json!({"ok": true, "element": el_json(i, e, s)}))
+}
 
 /// A shell command on this host (cmd on Windows, which runs as admin here; sh on a Mac).
 pub fn run(cmd: &str, timeout: Duration) -> Value {
@@ -257,22 +430,23 @@ fn screen_list() -> Vec<Screen> {
 }
 
 #[cfg(windows)]
-fn capture_png(s: &Screen, w: u32, h: u32) -> Result<Vec<u8>, String> {
+fn capture_png(s: &Screen, region: (i32, i32, u32, u32), w: u32, h: u32) -> Result<Vec<u8>, String> {
     use windows::Win32::Graphics::Gdi::*;
-    let (sw, sh) = (s.w as i32, s.h as i32);
-    let mut px = vec![0u8; (s.w * s.h * 4) as usize];
+    let (rx, ry, rw, rh) = region; // on the screen; shrunk to w x h
+    let (sw, sh) = (rw as i32, rh as i32);
+    let mut px = vec![0u8; (rw * rh * 4) as usize];
     unsafe {
         let screen = GetDC(None);
         let mem = CreateCompatibleDC(Some(screen));
         let bmp = CreateCompatibleBitmap(screen, sw, sh);
         let old = SelectObject(mem, bmp.into());
-        let copied = BitBlt(mem, 0, 0, sw, sh, Some(screen), s.x, s.y, SRCCOPY | CAPTUREBLT);
+        let copied = BitBlt(mem, 0, 0, sw, sh, Some(screen), s.x + rx, s.y + ry, SRCCOPY | CAPTUREBLT);
         let mut bi = BITMAPINFO::default();
         bi.bmiHeader = BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: sw, biHeight: -sh, // negative: top row first
             biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default()
         };
-        let rows = GetDIBits(mem, bmp, 0, s.h, Some(px.as_mut_ptr().cast()), &mut bi, DIB_RGB_COLORS);
+        let rows = GetDIBits(mem, bmp, 0, rh, Some(px.as_mut_ptr().cast()), &mut bi, DIB_RGB_COLORS);
         SelectObject(mem, old);
         let _ = DeleteObject(bmp.into());
         let _ = DeleteDC(mem);
@@ -282,7 +456,67 @@ fn capture_png(s: &Screen, w: u32, h: u32) -> Result<Vec<u8>, String> {
             return Err("couldn't read the screen".into());
         }
     }
-    encode_png(&shrink_bgra(&px, s.w, s.h, w, h), w, h)
+    encode_png(&shrink_bgra(&px, rw, rh, w, h), w, h)
+}
+
+#[cfg(windows)]
+fn ui_walk(window: Option<&str>) -> Result<Vec<El>, String> {
+    use windows::Win32::System::Com::*;
+    use windows::Win32::UI::Accessibility::*;
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // pre-order walk of the control view; offscreen elements and what is under them are skipped
+    unsafe fn walk(w: &IUIAutomationTreeWalker, e: &IUIAutomationElement, depth: usize, out: &mut Vec<El>) {
+        let mut child = w.GetFirstChildElement(e).ok();
+        while let Some(c) = child {
+            if out.len() >= MAX_EL {
+                return;
+            }
+            if !c.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false) {
+                let r = c.CurrentBoundingRectangle().unwrap_or_default();
+                let el = El {
+                    depth, role: role_name(c.CurrentControlType().map(|t| t.0).unwrap_or(0)),
+                    name: c.CurrentName().map(|n| n.to_string()).unwrap_or_default().chars().take(100).collect(),
+                    x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top,
+                };
+                if worth_listing(&el) {
+                    out.push(el);
+                }
+                if depth + 1 < MAX_DEPTH {
+                    walk(w, &c, depth + 1, out);
+                }
+            }
+            child = w.GetNextSiblingElement(&c).ok();
+        }
+    }
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED); // fails harmlessly if this thread already did
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
+        let tree = uia.ControlViewWalker().map_err(|e| e.to_string())?;
+        let root = match window {
+            Some(want) => {
+                let want = want.to_lowercase();
+                let desktop = uia.GetRootElement().map_err(|e| e.to_string())?;
+                let mut c = tree.GetFirstChildElement(&desktop).ok();
+                loop {
+                    let Some(w) = c else { return Err(format!("No window with {want:?} in its title.")) };
+                    if w.CurrentName().is_ok_and(|n| n.to_string().to_lowercase().contains(&want)) {
+                        break w;
+                    }
+                    c = tree.GetNextSiblingElement(&w).ok();
+                }
+            }
+            None => {
+                let fg = GetForegroundWindow();
+                if fg.0.is_null() {
+                    return Err("No window is in front.".into());
+                }
+                uia.ElementFromHandle(fg).map_err(|e| e.to_string())?
+            }
+        };
+        let mut out = vec![];
+        walk(&tree, &root, 0, &mut out);
+        Ok(out)
+    }
 }
 
 #[cfg(windows)]
@@ -363,9 +597,12 @@ fn screen_list() -> Vec<Screen> {
 }
 
 #[cfg(not(windows))]
-fn capture_png(_s: &Screen, w: u32, _h: u32) -> Result<Vec<u8>, String> {
+fn capture_png(s: &Screen, region: (i32, i32, u32, u32), w: u32, _h: u32) -> Result<Vec<u8>, String> {
     let f = std::env::temp_dir().join(format!("solinear-shot-{}.png", uuid::Uuid::new_v4().simple()));
-    let shot = Command::new("screencapture").args(["-x", "-m", "-t", "png"]).arg(&f).status().map_err(|e| e.to_string())?;
+    let mut cmd = Command::new("screencapture");
+    cmd.args(["-x", "-t", "png"]);
+    if region == (0, 0, s.w, s.h) { cmd.arg("-m"); } else { cmd.arg(format!("-R{},{},{},{}", region.0, region.1, region.2, region.3)); }
+    let shot = cmd.arg(&f).status().map_err(|e| e.to_string())?;
     let _ = Command::new("sips").args(["--resampleWidth", &w.to_string()]).arg(&f).output();
     let png = std::fs::read(&f);
     let _ = std::fs::remove_file(&f);
@@ -373,6 +610,28 @@ fn capture_png(_s: &Screen, w: u32, _h: u32) -> Result<Vec<u8>, String> {
         Ok(p) if shot.success() && !p.is_empty() => Ok(p),
         _ => Err("couldn't capture the screen (allow Screen Recording for Solinear on this Mac)".into()),
     }
+}
+
+/// UNCOMPILED on a Mac so far. The front window's elements through System Events (macOS's UI scripting, the same
+/// Accessibility API as AXUIElement; needs the Accessibility permission hosting already asks for). Slow on big windows.
+#[cfg(not(windows))]
+fn ui_walk(window: Option<&str>) -> Result<Vec<El>, String> {
+    let want = serde_json::to_string(&window.map(str::to_lowercase)).unwrap_or("null".into());
+    let js = format!("var se = Application('System Events'); var p = se.processes.whose({{frontmost: true}})[0]; var want = {want}; \
+        var ws = p.windows(); var win = null; \
+        for (var i = 0; i < ws.length; i++) {{ if (!want || (ws[i].name() || '').toLowerCase().indexOf(want) >= 0) {{ win = ws[i]; break; }} }} \
+        var out = []; \
+        function walk(e, d) {{ var k = []; try {{ k = e.uiElements(); }} catch (x) {{}} \
+            for (var i = 0; i < k.length && out.length < {MAX_EL}; i++) {{ \
+                try {{ var pos = k[i].position(), sz = k[i].size(); var n = k[i].name() || k[i].description() || k[i].title() || ''; \
+                    out.push([d, String(k[i].role()), String(n), pos[0], pos[1], sz[0], sz[1]]); }} catch (x) {{}} \
+                if (d + 1 < {MAX_DEPTH}) walk(k[i], d + 1); }} }} \
+        if (win) walk(win, 0); JSON.stringify(out)");
+    let out = osa(&js)?;
+    if out == "[]" {
+        return Err("No window found (is Accessibility allowed for Solinear?).".into());
+    }
+    Ok(mac_rows(&out))
 }
 
 #[cfg(not(windows))]
@@ -454,6 +713,58 @@ mod tests {
         assert_eq!(shrink_bgra(&[255, 0, 0, 0, 0, 0, 255, 0], 2, 1, 1, 1), vec![127, 0, 127]);
         let png = encode_png(&[1, 2, 3], 1, 1).unwrap();
         assert_eq!(&png[1..4], b"PNG");
+    }
+
+    #[test]
+    fn crops_and_scale_follow_the_screenshot() {
+        let s = scr(2732, 1536, 0, 0); // fit() halves it: 1366 x 768
+        assert_eq!(to_shot(1366, 768, &s), (683, 384));
+        assert_eq!(crop_region(100.0, 50.0, 200.0, 100.0, &s), (200, 100, 400, 200));
+        assert_eq!(crop_region(-5.0, 700.0, 99999.0, 99999.0, &s), (0, 1400, 2732, 136)); // clamped onto the screen
+        assert_eq!(crop_region(10.0, 10.0, 0.0, 0.0, &s).2, 2); // never empty
+    }
+
+    #[test]
+    fn elements_are_picked_by_id_or_name() {
+        let el = |role: &str, name: &str| El { depth: 0, role: role.into(), name: name.into(), x: 10, y: 20, w: 100, h: 40 };
+        let els = [el("button", "Save as"), el("button", "Save"), el("edit", "")];
+        assert_eq!(pick_el(&els, &json!({"id": 2})).unwrap().0, 2);
+        assert!(pick_el(&els, &json!({"id": 3})).is_err());
+        assert_eq!(pick_el(&els, &json!({"name": "save"})).unwrap().0, 1); // exact beats partial
+        assert_eq!(pick_el(&els, &json!({"name": "sav", "role": "Button"})).unwrap().0, 0);
+        assert!(pick_el(&els, &json!({"name": "save", "role": "edit"})).is_err());
+        assert!(pick_el(&els, &json!({})).is_err());
+        let s = scr(2732, 1536, 0, 0);
+        assert_eq!(el_json(1, &els[0], &s), json!({"id": 1, "role": "button", "name": "Save as", "x": 5, "y": 10, "w": 50, "h": 20}));
+    }
+
+    #[test]
+    fn tree_rows_become_listed_elements() {
+        assert_eq!(role_name(50000), "button");
+        assert_eq!(role_name(50004), "edit");
+        assert_eq!(role_name(1), "other");
+        let rows = r#"[[0,"AXButton","OK",1,2,30,10],[0,"AXGroup","",0,0,500,500],[1,"AXTextField","",5,5,80,20],[1,"AXButton","tiny",0,0,0,0]]"#;
+        let els = mac_rows(rows);
+        assert_eq!(els.len(), 2); // the unnamed group and the zero-size button are dropped
+        assert_eq!((els[0].role.as_str(), els[0].name.as_str(), els[0].w), ("button", "OK", 30));
+        assert_eq!(els[1].role, "textfield");
+        assert!(mac_rows("nonsense").is_empty());
+    }
+
+    #[test]
+    fn jobs_finish_and_unknown_ones_are_lost() {
+        let id = job_start("echo jobdone", 20).unwrap()["id"].as_str().unwrap().to_string();
+        let mut p = job_poll(&id);
+        for _ in 0..200 {
+            if p["done"] == true { break; }
+            std::thread::sleep(Duration::from_millis(50));
+            p = job_poll(&id);
+        }
+        assert_eq!(p["done"], true);
+        assert_eq!(p["exit_code"], 0);
+        assert!(p["stdout_tail"].as_str().unwrap().contains("jobdone"));
+        assert_eq!(job_poll("nope")["lost"], true);
+        assert!(job_start("  ", 5).is_err());
     }
 
     /// On a real desktop: `SOLINEAR_SHOT=out.png cargo test real_screen -- --ignored`. Moves the mouse and puts it back.

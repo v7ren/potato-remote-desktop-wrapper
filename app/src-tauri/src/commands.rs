@@ -199,6 +199,13 @@ impl Hooks for HostHooks {
         let screen = control::target(out.as_deref());
         let res = match op {
             "screenshot" => control::screenshot(&screen),
+            "zoom" => control::zoom(&screen, body),
+            "ui/tree" => control::ui_tree(body, &screen),
+            "ui/find" => control::ui_find(body, &screen),
+            "ui/click" => control::ui_click(body, &screen, None),
+            "ui/type" => body["text"].as_str().ok_or("text missing".to_string()).and_then(|t| control::ui_click(body, &screen, Some(t))),
+            "job/start" => control::job_start(body["command"].as_str().unwrap_or(""), body["timeout_s"].as_u64().unwrap_or(600)),
+            "job/poll" => Ok(control::job_poll(body["id"].as_str().unwrap_or(""))),
             "act" => control::compile(body["actions"].as_array().map_or(&[][..], |v| v), &screen)
                 .and_then(|ev| control::act(&ev)).map(|_| json!({"ok": true})),
             _ => {
@@ -401,17 +408,17 @@ impl App {
         let _ = std::fs::write(store::data_dir().join("control.json"), json!({"port": port, "token": token}).to_string());
     }
 
-    /// Hosts an AI agent here can reach (mcp.rs), and whether each allows it.
+    /// Hosts an AI agent here knows of (mcp.rs), whether each is online and allows it; the AI lists the rest as skipped.
     fn ai_hosts(self: &Arc<Self>) -> R {
         let all = self.hosts()?;
-        Ok(Value::Array(all.as_array().into_iter().flatten().filter(|h| h["online"] == true).map(|h| json!({
-            "name": h["name"], "ip": h["ip"], "os": h["os"], "ai_control": h["ai_control"].as_bool().unwrap_or(false),
+        Ok(Value::Array(all.as_array().into_iter().flatten().map(|h| json!({
+            "name": h["name"], "ip": h["ip"], "os": h["os"], "online": h["online"] == true, "ai_control": h["ai_control"].as_bool().unwrap_or(false),
         })).collect()))
     }
 
     /// One AI request to a host's agent (control.rs there).
     fn ai_call(self: &Arc<Self>, ip: &str, op: &str, body: &Value) -> R {
-        if !["screenshot", "act", "run"].contains(&op) {
+        if !agent::AI_OPS.contains(&op) {
             return Err("unknown op".into());
         }
         let body = if body.is_object() { body.clone() } else { json!({}) };

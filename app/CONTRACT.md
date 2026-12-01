@@ -112,9 +112,26 @@ Every control request needs `Authorization: Bearer <token>`, else 401. Errors: `
 A host whose owner turned on Settings → AI control answers `POST /ai/screenshot`, `/ai/act` and (with "also run
 commands") `/ai/run` on its agent, to the owner's account only (agent.rs; the work is in control.rs). On the
 controlling device, `solinear mcp` is an MCP server over stdio with the tools `list_hosts`, `screenshot`, `act` and
-`run`; it reaches hosts through the running Solinear (control.json in its data folder). Add it to Claude Code:
+`run`, plus the tools below; it reaches hosts through the running Solinear (control.json in its data folder). Add it to Claude Code:
 `claude mcp add solinear -- "C:\Program Files\Solinear\solinear.exe" mcp` (on a Mac:
 `/Applications/Solinear.app/Contents/MacOS/solinear`).
+
+Host endpoints added (all `POST /ai/<op>`, owner only, behind `ai_control`; the three marked * also need `ai_shell`):
+`zoom {x,y,w,h}` (screenshot pixels) -> a crop like `screenshot`; `job/start {command, timeout_s <= 1800}`* -> `{id}`;
+`job/poll {id}`* -> `{done, exit_code, stdout_tail, stderr_tail, timed_out}` (jobs live in memory, output capped like `run`;
+an id the app doesn't know, e.g. after a restart, gives `{done: true, lost: true}`); `run`*; `ui/tree {max_depth?, window?}` ->
+`{count, elements: [{id, role, name, x, y, w, h}]}` (front window's accessibility tree: Windows UI Automation, Mac System
+Events; bounds in screenshot pixels; ids are the walk order, good until the window changes); `ui/find {text, window?}` ->
+`{count, matches}`; `ui/click {id | name, role?, window?}` and `ui/type {id | name, role?, text, window?}` click the
+element's middle (then type). `screenshot` also returns `scale` (screen pixels per screenshot pixel), `screen_width`,
+`screen_height`. `ai_hosts` (app control endpoint) now lists every known host with `online`; the MCP side skips the offline
+and AI-off ones with a reason. `agent.rs` AI_OPS / SHELL_OPS and `ai_call` hold the allowlist.
+
+MCP tools added: `run` takes `hosts` (names or `"all"`) and fans out in parallel; `run_all {command, hosts?, timeout_s?}`
+(jobs, waits ~50 s); `job_status {host, id}`; `find_file {name, hosts?}` (fixed per-OS search); `ui_tree`, `ui_click`,
+`ui_type`, `ui_find`, `wait_for {text, timeout_s}`, `zoom`. Fleet calls return `{summary, results: [{host, ip, status:
+ok|failed|running|lost|skipped, exit_code, stdout, stderr, error|reason, job_id}]}`. The approval check for item 20 goes in
+`mcp.rs` `approve_command` (called before any command starts; a no-op now). Mac accessibility tree is not compiled or run yet.
 
 ## Clipboard and files
 
