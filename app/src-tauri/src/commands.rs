@@ -113,9 +113,27 @@ impl HostHooks {
 
 impl Hooks for HostHooks {
     fn info(&self) -> Value {
-        json!({"name": self.name, "solinear": 1, "os": if MAC { "mac" } else { "windows" }, "screens": screens::list(),
+        let mut v = json!({"name": self.name, "solinear": 1, "os": if MAC { "mac" } else { "windows" }, "screens": screens::list(),
                "ai_control": self.ai_allowed().0, "share": 1, "input": 1, "macs": apollo::macs(), "sleep": 1, "session": 1,
-               "build": crate::updater::current(), "update": 1})
+               "build": crate::updater::current(), "update": 1});
+        if self.agent_allowed() {
+            v["agents"] = crate::acp::detect().iter().map(|a| json!({"id": a.id, "label": a.label})).collect();
+        }
+        v
+    }
+    fn agent_allowed(&self) -> bool {
+        self.app.cfg_bool("agent_mode", false)
+    }
+    fn agent(&self, op: &str, body: &Value, peer: &str) -> (u16, Value) {
+        let exe = std::env::current_exe().unwrap_or_default();
+        let mcp = crate::acp::conn::Spawn { program: exe, args: vec!["mcp".into(), "--self".into()], env: vec![] };
+        let (code, v) = crate::acp::task::global().call(op, body, &crate::acp::detect(), mcp, peer);
+        if op == "start" && code == 200 {
+            let who = body["device"].as_str().filter(|d| !d.is_empty()).unwrap_or(peer);
+            self.app.toast(&format!("Now running a task for {who} (Settings → Agent mode)."));
+            crate::presence::popup(&self.app, &format!("Now running a task for {who}"));
+        }
+        (code, v)
     }
     fn submit(&self, pin: &str, name: &str, ip: &str) -> bool {
         apollo::submit_pin(&self.app.cfg.lock().unwrap().clone(), pin, name, ip)
@@ -212,31 +230,7 @@ impl Hooks for HostHooks {
                 self.app.toast("An AI agent on your other device is using this computer (Settings → AI control).");
             }
         }
-        let out = self.app.cfg.lock().unwrap().get("output_name").and_then(Value::as_str).map(String::from);
-        let screen = control::target(out.as_deref());
-        let res = match op {
-            "screenshot" => control::screenshot(&screen),
-            "zoom" => control::zoom(&screen, body),
-            "ui/tree" => control::ui_tree(body, &screen),
-            "ui/find" => control::ui_find(body, &screen),
-            "ui/click" => control::ui_click(body, &screen, None),
-            "ui/type" => body["text"].as_str().ok_or("text missing".to_string()).and_then(|t| control::ui_click(body, &screen, Some(t))),
-            "job/start" => control::job_start(body["command"].as_str().unwrap_or(""), body["timeout_s"].as_u64().unwrap_or(600)),
-            "job/poll" => Ok(control::job_poll(body["id"].as_str().unwrap_or(""))),
-            "act" => control::compile(body["actions"].as_array().map_or(&[][..], |v| v), &screen)
-                .and_then(|ev| control::act(&ev)).map(|_| json!({"ok": true})),
-            _ => {
-                let secs = body["timeout_sec"].as_u64().unwrap_or(20).clamp(1, 25); // under the helper's 30 s
-                match body["command"].as_str() {
-                    Some(cmd) if !cmd.trim().is_empty() => Ok(control::run(cmd, Duration::from_secs(secs))),
-                    _ => Err("command missing".into()),
-                }
-            }
-        };
-        match res {
-            Ok(v) => (200, v),
-            Err(e) => (400, json!({"error": e})),
-        }
+        self.app.ai_local(op, body)
     }
 }
 
@@ -392,6 +386,42 @@ impl App {
         *slot = c.spawn().ok();
     }
 
+    /// One AI op on this computer (control.rs), for the agent endpoint (other devices) and Agent mode's own MCP.
+    pub fn ai_local(&self, op: &str, body: &Value) -> (u16, Value) {
+        let out = self.cfg.lock().unwrap().get("output_name").and_then(Value::as_str).map(String::from);
+        let screen = control::target(out.as_deref());
+        let res = match op {
+            "screenshot" => control::screenshot(&screen).inspect(|_| {
+                // Agent mode: a small copy of what the agent sees goes to the phone's chat
+                if crate::acp::task::global().running() {
+                    if let Some((data, w, h)) = control::thumb(&screen) {
+                        crate::acp::task::global().screenshot("image/png", &data, w, h);
+                    }
+                }
+            }),
+            "zoom" => control::zoom(&screen, body),
+            "ui/tree" => control::ui_tree(body, &screen),
+            "ui/find" => control::ui_find(body, &screen),
+            "ui/click" => control::ui_click(body, &screen, None),
+            "ui/type" => body["text"].as_str().ok_or("text missing".to_string()).and_then(|t| control::ui_click(body, &screen, Some(t))),
+            "job/start" => control::job_start(body["command"].as_str().unwrap_or(""), body["timeout_s"].as_u64().unwrap_or(600)),
+            "job/poll" => Ok(control::job_poll(body["id"].as_str().unwrap_or(""))),
+            "act" => control::compile(body["actions"].as_array().map_or(&[][..], |v| v), &screen)
+                .and_then(|ev| control::act(&ev)).map(|_| json!({"ok": true})),
+            _ => {
+                let secs = body["timeout_sec"].as_u64().unwrap_or(20).clamp(1, 25); // under the helper's 30 s
+                match body["command"].as_str() {
+                    Some(cmd) if !cmd.trim().is_empty() => Ok(control::run(cmd, Duration::from_secs(secs))),
+                    _ => Err("command missing".into()),
+                }
+            }
+        };
+        match res {
+            Ok(v) => (200, v),
+            Err(e) => (400, json!({"error": e})),
+        }
+    }
+
     /// The toolbar's commands (CONTRACT.md), by name, as forwarded from the toolbar process.
     pub fn toolbar_call(self: &Arc<Self>, name: &str, a: &Value) -> R {
         let s = |k: &str| a[k].as_str().map(String::from).ok_or(format!("missing {k}"));
@@ -439,6 +469,20 @@ impl App {
             return Err("unknown op".into());
         }
         let body = if body.is_object() { body.clone() } else { json!({}) };
+        if ip == "self" {
+            // Agent mode's own MCP (`mcp --self`): this computer, no network. Needs Agent mode; commands also need AI control + commands.
+            let (control, shell) = (self.cfg_bool("ai_control", false), self.cfg_bool("ai_control", false) && self.cfg_bool("ai_shell", false));
+            if !self.cfg_bool("agent_mode", false) {
+                return Err("Agent mode is off on this computer.".into());
+            }
+            if agent::SHELL_OPS.contains(&op) && !shell {
+                return Err(if control { "Commands are off on this computer (Settings → AI control)." } else { "Commands are off on this computer (Settings → AI control → run commands)." }.into());
+            }
+            return match self.ai_local(op, &body) {
+                (200, v) => Ok(v),
+                (_, v) => Err(v["error"].as_str().unwrap_or("failed").to_string()),
+            };
+        }
         match self.net.agent("POST", ip, &format!("/ai/{op}"), Some(body), Duration::from_secs(40))? {
             (200, v) => Ok(v),
             (404, _) => Err("That device's Solinear is too old for AI control: update it.".into()),
@@ -665,7 +709,8 @@ impl App {
         let b = |k, d| c.get(k).and_then(Value::as_bool).unwrap_or(d);
         Ok(json!({"quality": s("quality", "auto"), "display_mode": s("display_mode", moonlight::DEFAULT_DISPLAY_MODE),
                   "reverse_scroll": b("reverse_scroll", false), "match_keys": b("match_keys", true),
-                  "ai_control": b("ai_control", false), "ai_shell": b("ai_shell", false),
+                  "ai_control": b("ai_control", false), "ai_shell": b("ai_shell", false), "agent_mode": b("agent_mode", false),
+                  "agents": crate::acp::detect().iter().map(|a| a.label).collect::<Vec<_>>(),
                   "privacy_blackout": b("privacy_blackout", false), "privacy_lock": b("privacy_lock", false),
                   "notify_connect": b("notify_connect", true),
                   "inbox": files::inbox(&c).to_string_lossy()}))
@@ -767,6 +812,18 @@ impl App {
             c.insert("ai_control".into(), control.into());
             c.insert("ai_shell".into(), (control && shell).into());
         });
+        self.settings()
+    }
+
+    /// Agent mode (acp/): the owner's phone may hand this computer a task for an AI agent already installed here.
+    /// Only this window can change it (not `save_settings`, not the agent endpoint). Switching off stops a running task.
+    pub fn set_agent_mode(self: &Arc<Self>, enabled: bool) -> R {
+        self.save_cfg(|c| {
+            c.insert("agent_mode".into(), enabled.into());
+        });
+        if !enabled {
+            crate::acp::task::global().stop();
+        }
         self.settings()
     }
 
@@ -1177,6 +1234,7 @@ commands! {
     update_install();
     update_progress();
     set_ai(control: bool, shell: bool);
+    set_agent_mode(enabled: bool);
     choose_inbox();
     allow(kind: String);
     send_files(ip: String, name: String, paths: Vec<String>);

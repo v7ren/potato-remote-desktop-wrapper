@@ -14,10 +14,16 @@ pub trait Ctl: Sync {
     fn call(&self, name: &str, args: Value) -> Result<Value, String>;
 }
 
-struct Local;
+/// `own`: Agent mode's `mcp --self`: the only computer is this one (ip "self", which the app answers directly).
+struct Local {
+    own: bool,
+}
 
 impl Ctl for Local {
     fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        if self.own && name == "ai_hosts" {
+            return Ok(json!([{"name": "this computer", "ip": "self", "os": if cfg!(target_os = "macos") { "mac" } else { "windows" }, "online": true, "ai_control": true}]));
+        }
         let not_running = "Solinear isn't running on this computer: open it first.".to_string();
         let f = std::fs::read_to_string(crate::store::data_dir().join("control.json")).map_err(|_| not_running.clone())?;
         let c: Value = serde_json::from_str(&f).map_err(|e| e.to_string())?;
@@ -355,14 +361,14 @@ pub fn handle(ctl: &dyn Ctl, msg: &Value) -> Option<Value> {
     Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
 }
 
-pub fn run() {
+pub fn run(own: bool) {
     let stdout = std::io::stdout();
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         if line.trim().is_empty() {
             continue;
         }
         let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) => handle(&Local, &msg),
+            Ok(msg) => handle(&Local { own }, &msg),
             Err(_) => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "parse error"}})),
         };
         if let Some(r) = reply {

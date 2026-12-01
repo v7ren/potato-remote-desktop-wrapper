@@ -161,6 +161,12 @@
           <button class="switch" id="ai_shell" role="switch" aria-checked="false" aria-labelledby="l_sh"></button></div>
       </div>
       <div class="card pad">
+        <div class="mono label sec">05b / AGENT MODE</div>
+        <div class="row"><div><div id="l_ag">Let my phone give this computer a task</div><div class="small muted">Send a task in plain words from your phone; an AI agent already installed here (Claude Code, Codex, Gemini CLI) does it, using this computer's screen and keyboard, and shows its progress on your phone. Uses your own agent account, nothing goes through our servers. It asks your phone before risky steps. Off unless you turn it on, and only this switch can change it.</div>
+          <div class="small muted" id="agentsFound" style="margin-top:6px"></div></div>
+          <button class="switch" id="agent_mode" role="switch" aria-checked="false" aria-labelledby="l_ag"></button></div>
+      </div>
+      <div class="card pad">
         <div class="mono label sec">06 / FILES</div>
         <div class="row"><div class="grow"><div>Received files go to</div><div class="small muted">Files and folders your other devices send here. Clipboard text is shared both ways while you stream.</div>
           <div class="linkrow" style="margin-top:8px"><input id="inbox" class="mono" readonly aria-label="Received files folder"><button class="btn-line" id="inboxBtn">Choose…</button></div></div></div>

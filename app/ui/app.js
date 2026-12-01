@@ -316,8 +316,9 @@ const save = async () => {
 function paintSettings() {
   for (const seg of document.querySelectorAll("#page-settings .seg"))
     for (const b of seg.children) b.setAttribute("aria-pressed", String(settings[seg.dataset.key] === b.dataset.v));
-  for (const id of ["reverse_scroll", "match_keys", "ai_control", "ai_shell", "privacy_blackout", "privacy_lock", "notify_connect"]) $(id).setAttribute("aria-checked", String(!!settings[id]));
+  for (const id of ["reverse_scroll", "match_keys", "ai_control", "ai_shell", "agent_mode", "privacy_blackout", "privacy_lock", "notify_connect"]) $(id).setAttribute("aria-checked", String(!!settings[id]));
   $("ai_shell").disabled = !settings.ai_control;
+  $("agentsFound").textContent = (settings.agents || []).length ? "Found here: " + settings.agents.join(", ") : "No agent found yet. Install Claude Code, Codex or Gemini CLI and sign in to it.";
   $("inbox").value = settings.inbox || "";
 }
 $("allowScreen").onclick = () => invoke("allow", { kind: "screen" });
@@ -332,6 +333,9 @@ for (const id of ["ai_control", "ai_shell"]) $(id).onclick = async () => {
   const want = { control: !!settings.ai_control, shell: !!settings.ai_shell };
   want[id === "ai_control" ? "control" : "shell"] = !settings[id];
   try { settings = await invoke("set_ai", want); paintSettings(); } catch (e) { toast("Couldn't save: " + e); }
+};
+$("agent_mode").onclick = async () => {
+  try { settings = await invoke("set_agent_mode", { enabled: !settings.agent_mode }); paintSettings(); } catch (e) { toast("Couldn't save: " + e); }
 };
 async function loadSettings() {
   try { settings = await invoke("settings"); paintSettings(); } catch (e) { toast("Couldn't load settings: " + e); }

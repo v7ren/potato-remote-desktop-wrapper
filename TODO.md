@@ -50,7 +50,7 @@
 
 ## Agent mode (ACP) — for people who don't game
 
-22. **Ask an agent on the host, from the phone.** A "Do it for me" box: pick a host, type or speak a task ("rename these photos by date", "send the PDF from Downloads to my phone"). The host's Solinear starts an AI agent the user already has (Claude Code, Codex, Gemini CLI… over ACP), hands it Solinear's computer-use MCP, and streams the chat, tool steps and screenshots back to the phone over the tailnet. Approvals use item 20 (fingerprint once, then Allow/Deny). "Watch" opens the live stream to see it work.
+22. **Ask an agent on the host, from the phone.** A "Do it for me" box: pick a host, type or speak a task ("rename these photos by date", "send the PDF from Downloads to my phone"). The host's Solinear starts an AI agent the user already has (Claude Code, Codex, Gemini CLI… over ACP), hands it Solinear's computer-use MCP, and streams the chat, tool steps and screenshots back to the phone over the tailnet. Approvals use item 20 (fingerprint once, then Allow/Deny). **Built (lane/acp): host Agent mode switch, `/agent/*`, `solinear mcp --self`, Android AgentActivity; item 20 hook is a TODO in `acp/task.rs`; Potato-on-host listing not done.** "Watch" opens the live stream to see it work.
     - Reuse Potato Workspace's Rust ACP client (`D:\pm-workspace\packages\app\src-tauri\src\acp`, MIT) in the host app.
     - If Potato Workspace runs on that host, also list its agents and panes, so its phone access can go over Solinear's tailnet instead of a tunnel.
     - Zero-server holds: the AI is the user's own agent subscription, all traffic stays on the tailnet.

@@ -201,3 +201,26 @@ Host agent: `/info` adds `"build": N|null, "update": 1`; `POST /action {action: 
 host's own updater with the same rules and answers `{status: true}` at once (409 `{error}` if streaming or already
 current; a later failure shows as a toast on the host). The device list shows an amber build badge on a host behind
 this app's newest known build and "Update this PC" in its menu.
+
+## Agent mode (item 22, `src/acp/`)
+
+Host Settings -> "Agent mode" (config `agent_mode`, off by default, separate from the AI switches; only the host's own
+window changes it: Tauri command `set_agent_mode {enabled}`, `settings.agent_mode`, `settings.agents` = labels found here;
+`save_settings` never touches it, switching off stops a running task). With it on, `/info` has `"agents": [{id, label}]`
+(`claude`, `codex`, `gemini`; the key is absent when off). The host runs the user's own agent CLI as a child of the app (the
+signed-in user's session, never the SYSTEM service) over ACP v1 (JSON-RPC lines on stdio: `initialize`, `session/new` with
+Solinear's MCP, `session/prompt`, `session/update`, `session/request_permission`, `session/cancel`). Launch: `claude-agent-acp`
+or `npx -y @agentclientprotocol/claude-agent-acp@0.74.0` (when `claude` and `npx` exist); `codex-acp` or `npx -y
+@agentclientprotocol/codex-acp@1.1.4` (`codex` + `npx`), started read-only; `gemini --acp`. The MCP handed over is
+`solinear mcp --self`: the same tools, only this computer (host ip `"self"`, answered by the app with no network;
+screenshot/ui/act need Agent mode, `run` and jobs also need AI control + commands).
+
+Endpoints on the host agent, owner only (403 for anyone else and 403 while Agent mode is off), one running task per host (409):
+`POST /agent/start {agent, prompt, device?}` -> `{id}`; `GET /agent/events?id=&since=&wait_s=` (or `POST` with the same body)
+long poll, at most 25 s -> array of `{seq, kind, ...}` with seq 1, 2, 3...; `POST /agent/reply {id, prompt}` (409 while a
+turn runs); `POST /agent/permission {id, request_id, allow}`; `POST /agent/cancel {id}`. Event kinds: `text {text}`
+(chunks, append), `tool {id, title?, status}` (same id = update the row), `screenshot {mime: "image/png", data (base64, <= 360 px
+wide), w, h}` (only when the agent takes one through our MCP; older ones keep an empty `data`), `permission {request_id,
+title, options: [{id, name, kind}]}` (answer once; Deny rejects, never auto-approved), `done {stop_reason}` (turn ended, the
+task stays open for `reply` for 15 min), `error {message}` (turn ended; the agent may have stopped). The phone-approval
+feature (item 20) hooks in at `acp/task.rs` `on_permission` (TODO there). Prompts are at most 8000 characters.
