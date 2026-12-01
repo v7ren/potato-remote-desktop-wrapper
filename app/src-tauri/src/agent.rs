@@ -1,6 +1,9 @@
 //! Host agent: the pairing/control HTTP endpoint. Only devices signed in to the owner's account may pair,
-//! trigger host actions, or change keyboard/screen. Behind the network helper it listens on loopback only and
-//! learns the caller's login from the helper's headers, trusted only with the per-run secret.
+//! trigger host actions, or change keyboard/screen. A guest (another account the owner shared this PC with,
+//! guests.rs) may only pair, start a stream and use clipboard/files if allowed. Behind the network helper it
+//! listens on loopback only and learns the caller's login and device from the helper's headers, trusted only
+//! with the per-run secret.
+use crate::guests::{self, Guest};
 use crate::approve::Approvals;
 use serde_json::{json, Value};
 use std::io::Read;
@@ -50,6 +53,23 @@ pub trait Hooks: Send + Sync {
     fn share(&self, _op: &str, _body: &Value) -> (u16, Value) {
         err(404, "not found")
     }
+
+    /// The listed, unexpired guest with this login; None for everyone else.
+    fn guest(&self, _login: &str) -> Option<Guest> {
+        None
+    }
+    /// The guest was allowed to stream (asked and answered yes, or no asking needed) and is still admitted.
+    fn guest_admitted(&self, _g: &Guest) -> bool {
+        false
+    }
+    /// Ask the owner "<guest> wants to stream this PC"; blocks until answered or 60 s, true = allowed.
+    fn guest_ask(&self, _g: &Guest, _device: &str) -> bool {
+        false
+    }
+    /// A guest is about to stream from `client` (their device): permissions are applied, the popup names them.
+    fn guest_session(&self, _g: &Guest, _client: &str) {}
+    /// A guest's stuck pairing is cleared (never while someone streams).
+    fn guest_cancel(&self) {}
 }
 
 /// Requests are small, but an `act` batch with typed text can pass 4 KB.
@@ -102,7 +122,8 @@ impl Agent {
     }
 
     /// `login`: the caller's tailnet login, None if unknown.
-    pub fn handle(&self, method: &str, path: &str, peer: &str, login: Option<&str>, body: &[u8]) -> (u16, Value) {
+    /// `device`: the caller's device name, if known.
+    pub fn handle(&self, method: &str, path: &str, peer: &str, login: Option<&str>, device: Option<&str>, body: &[u8]) -> (u16, Value) {
         let (path, query) = path.split_once('?').unwrap_or((path, ""));
         if method == "GET" && path == "/info" {
             return (200, self.hooks.info());
@@ -114,8 +135,13 @@ impl Agent {
         if !wait && (method != "POST" || (ai.is_none() && share.is_none() && approve.is_none() && !["/pair", "/cancel", "/action", "/keys", "/screen", "/session", "/input"].contains(&path))) {
             return err(404, "not found");
         }
-        if self.owner.is_empty() || !login.is_some_and(|l| l.eq_ignore_ascii_case(&self.owner)) {
+        let owner = !self.owner.is_empty() && login.is_some_and(|l| l.eq_ignore_ascii_case(&self.owner));
+        let guest = if owner { None } else { login.and_then(|l| self.hooks.guest(l)) };
+        if !owner && guest.is_none() {
             return err(403, "This device is signed in to a different account.");
+        }
+        if guest.as_ref().is_some_and(|g| !guests::allowed(path, g)) {
+            return err(403, "Guests can't do that on this computer.");
         }
         if wait {
             // long poll for the enrolled phone: `?seen=id,id` leaves out requests it already shows
@@ -123,7 +149,10 @@ impl Agent {
             return (200, self.approvals.wait(&seen, Duration::from_secs(25))); // under the helper's 30 s
         }
         if path == "/cancel" {
-            self.hooks.cancel(peer); // only ever the caller's own pending request
+            match guest {
+                Some(_) => self.hooks.guest_cancel(),
+                None => self.hooks.cancel(peer), // only ever the caller's own pending request
+            }
             return (200, json!({"status": true}));
         }
         if body.len() > body_cap(path) {
@@ -132,6 +161,11 @@ impl Agent {
         let Ok(body) = serde_json::from_slice::<Value>(if body.is_empty() { b"{}" } else { body }) else {
             return err(400, "bad json");
         };
+        if let Some(g) = &guest {
+            if path == "/pair" || path == "/session" {
+                return self.guest_call(g, path, peer, device.unwrap_or("device"), &body);
+            }
+        }
         if let Some(op) = share {
             return self.hooks.share(op, &body);
         }
@@ -209,6 +243,35 @@ impl Agent {
     }
 }
 
+impl Agent {
+    /// A guest's `/session` (the ask-on-connect step, always first) and `/pair`.
+    fn guest_call(&self, g: &Guest, path: &str, peer: &str, device: &str, body: &Value) -> (u16, Value) {
+        let admitted = self.hooks.guest_admitted(g);
+        if path == "/session" {
+            if !admitted && !self.hooks.guest_ask(g, device) {
+                return err(403, "The owner of this computer didn't allow it, or didn't answer in time.");
+            }
+            // the guest's own privacy picks are ignored: blackout and lock are the host's settings only
+            let client = body["client"].as_str().filter(|c| !c.trim().is_empty()).unwrap_or(device);
+            self.hooks.guest_session(g, client);
+            return (200, json!({"status": true, "guest": true}));
+        }
+        if !admitted {
+            return err(403, "Ask to connect first.");
+        }
+        let pin = body["pin"].as_str().unwrap_or("");
+        if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) {
+            return err(400, "bad pin");
+        }
+        let name = guests::client_name(&g.login, device); // the server's name for this device: its permissions follow it
+        let ok = self.hooks.submit(pin, &name, peer);
+        if ok {
+            self.hooks.paired(&name);
+        }
+        (200, json!({"status": ok}))
+    }
+}
+
 pub struct Running {
     server: Arc<tiny_http::Server>,
     #[allow(dead_code)] // tests bind port 0 and read the real one back
@@ -236,13 +299,15 @@ pub fn serve(addr: &str, agent: Arc<Agent>) -> std::io::Result<Running> {
                 let _ = req.as_reader().take(cap).read_to_end(&mut body);
                 let peer = req.remote_addr().map(|a| a.ip().to_string()).unwrap_or_default();
                 let header = |n: &str| req.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(n)).map(|h| h.value.as_str().to_string());
+                let device = agent.secret.as_ref().filter(|s| header("X-Solinear-Secret").as_deref() == Some(s.as_str()))
+                    .and_then(|_| header("X-Solinear-Device")).filter(|d| !d.is_empty());
                 let login = match &agent.secret {
                     // never trust loopback itself: any local program can connect here
                     Some(s) => (header("X-Solinear-Secret").as_deref() == Some(s.as_str()))
                         .then(|| header("X-Solinear-Login")).flatten().filter(|l| !l.is_empty()),
                     None => agent.whois.whois(&peer),
                 };
-                let (code, v) = agent.handle(req.method().as_str(), req.url(), &peer, login.as_deref(), &body);
+                let (code, v) = agent.handle(req.method().as_str(), req.url(), &peer, login.as_deref(), device.as_deref(), &body);
                 let h = tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap();
                 let _ = req.respond(tiny_http::Response::from_string(v.to_string()).with_status_code(code).with_header(h));
             });
@@ -254,9 +319,14 @@ pub fn serve(addr: &str, agent: Arc<Agent>) -> std::io::Result<Running> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
 
     struct Fake {
+        /// the one guest this host knows (login friend@y.com), if any
+        guest: Mutex<Option<Guest>>,
+        admitted: AtomicBool,
+        ask_ok: AtomicBool,
         login: Mutex<Option<String>>,
         log: Mutex<Vec<String>>,
         ai: Mutex<(bool, bool)>,
@@ -313,6 +383,24 @@ mod tests {
             self.log.lock().unwrap().push(format!("share:{op}"));
             (200, json!({"ok": true}))
         }
+        fn guest(&self, login: &str) -> Option<Guest> {
+            self.guest.lock().unwrap().clone().filter(|g| g.login.eq_ignore_ascii_case(login))
+        }
+        fn guest_admitted(&self, _g: &Guest) -> bool {
+            self.admitted.load(Ordering::SeqCst)
+        }
+        fn guest_ask(&self, _g: &Guest, device: &str) -> bool {
+            self.log.lock().unwrap().push(format!("ask:{device}"));
+            let ok = self.ask_ok.load(Ordering::SeqCst);
+            self.admitted.store(ok, Ordering::SeqCst);
+            ok
+        }
+        fn guest_session(&self, _g: &Guest, client: &str) {
+            self.log.lock().unwrap().push(format!("guest-session:{client}"));
+        }
+        fn guest_cancel(&self) {
+            self.log.lock().unwrap().push("guest-cancel".into());
+        }
     }
 
     struct T {
@@ -323,7 +411,7 @@ mod tests {
 
     impl T {
         fn new() -> T {
-            let fake = Arc::new(Fake { login: Mutex::new(Some("owner@gmail.com".into())), log: Mutex::new(vec![]), ai: Mutex::new((false, false)), bodies: Mutex::default() });
+            let fake = Arc::new(Fake { login: Mutex::new(Some("owner@gmail.com".into())), log: Mutex::new(vec![]), ai: Mutex::new((false, false)), bodies: Mutex::default(), guest: Mutex::new(None), admitted: AtomicBool::new(false), ask_ok: AtomicBool::new(false) });
             let approvals = Arc::new(Approvals::default());
             let agent = Arc::new(Agent { owner: "owner@gmail.com".into(), whois: fake.clone(), hooks: fake.clone(), secret: None, approvals: approvals.clone() });
             T { fake, approvals, run: serve("127.0.0.1:0", agent).unwrap() }
@@ -539,6 +627,87 @@ mod tests {
         assert_eq!(t.log(), ["share:clip/get", "share:file/put"]);
     }
 
+    fn guest_of(t: &T, clipboard: bool, files: bool) {
+        *t.fake.guest.lock().unwrap() = Some(Guest::from_json(&json!({"login": "friend@y.com", "perms": {"input": true, "clipboard": clipboard, "files": files}})).unwrap());
+        t.who(Some("Friend@Y.com"));
+    }
+
+    /// Every path an owner can use, as (path, body).
+    const EVERYTHING: [(&str, &str); 14] = [
+        ("/action", r#"{"action":"lock"}"#), ("/action", r#"{"action":"shutdown"}"#), ("/action", r#"{"action":"update"}"#),
+        ("/keys", r#"{"client_os":"mac"}"#), ("/screen", r#"{"id":"\\\\.\\DISPLAY2"}"#), ("/input", r#"{"events":[]}"#),
+        ("/ai/screenshot", "{}"), ("/ai/act", r#"{"actions":[]}"#), ("/ai/run", r#"{"command":"x"}"#), ("/ai/job/start", r#"{"command":"x"}"#),
+        ("/ai/job/poll", r#"{"id":"x"}"#), ("/ai/ui/click", "{}"), ("/ai/ui/tree", "{}"), ("/ai/zoom", "{}"),
+    ];
+
+    #[test]
+    fn a_guest_gets_no_owner_only_path_even_with_everything_on_and_admitted() {
+        let t = T::new();
+        guest_of(&t, true, true);
+        t.fake.admitted.store(true, Ordering::SeqCst);
+        *t.fake.ai.lock().unwrap() = (true, true); // AI control is on for the owner's own devices
+        for (path, body) in EVERYTHING {
+            assert_eq!(t.post(path, serde_json::from_str(body).unwrap()).0, 403, "{path} {body}");
+        }
+        assert_eq!(t.post("/ai/format", json!({})).0, 404);
+        assert_eq!(t.post("/nope", json!({})).0, 404);
+        assert!(t.log().is_empty(), "{:?}", t.log());
+        // while the owner on the same host can
+        t.who(Some("owner@gmail.com"));
+        for (path, body) in EVERYTHING {
+            assert_eq!(t.post(path, serde_json::from_str(body).unwrap()).0, 200, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_guest_pairs_only_once_asked_and_under_a_guest_name() {
+        let t = T::new();
+        guest_of(&t, false, false);
+        assert_eq!(t.post("/pair", json!({"pin": "0420", "name": "laptop"})).0, 403); // not asked yet
+        assert_eq!(t.post("/session", json!({"client": "Pixel 8"})).0, 403); // asked, owner said no (or never answered)
+        assert_eq!(t.post("/pair", json!({"pin": "0420"})).0, 403);
+        t.fake.ask_ok.store(true, Ordering::SeqCst);
+        // privacy flags from a guest are ignored: only guest-session is called, never session
+        assert_eq!(t.post("/session", json!({"client": "Pixel 8", "blackout": true, "lock": true})), (200, json!({"status": true, "guest": true})));
+        assert_eq!(t.post("/session", json!({})).0, 200); // already admitted: no second question
+        assert_eq!(t.post("/pair", json!({"pin": "12"})).0, 400);
+        assert_eq!(t.post("/pair", json!({"pin": "0420", "name": "owner's laptop"})), (200, json!({"status": true})));
+        assert_eq!(t.post("/cancel", json!({})).0, 200);
+        assert_eq!(t.log(), ["ask:device", "ask:device", "guest-session:Pixel 8", "guest-session:device", "pin:0420:guest:friend@y.com / device", "guest-cancel"]);
+    }
+
+    #[test]
+    fn a_guest_uses_clipboard_and_files_only_if_allowed() {
+        let t = T::new();
+        guest_of(&t, false, false);
+        for p in ["/clip/get", "/clip/set", "/file/put"] {
+            assert_eq!(t.post(p, json!({})).0, 403, "{p}");
+        }
+        guest_of(&t, true, false);
+        assert_eq!(t.post("/clip/get", json!({})).0, 200);
+        assert_eq!(t.post("/file/put", json!({})).0, 403);
+        guest_of(&t, false, true);
+        assert_eq!(t.post("/clip/get", json!({})).0, 403);
+        assert_eq!(t.post("/file/put", json!({})).0, 200);
+        assert_eq!(t.log(), ["share:clip/get", "share:file/put"]);
+    }
+
+    #[test]
+    fn strangers_and_removed_or_expired_guests_get_nothing() {
+        let t = T::new();
+        t.fake.admitted.store(true, Ordering::SeqCst);
+        for who in [Some("friend@y.com"), Some("stranger@z.com"), None] { // no guest listed (removed, or expired: guest() is None)
+            t.who(who);
+            for p in ["/pair", "/session", "/cancel", "/clip/get", "/file/put"] {
+                assert_eq!(t.post(p, json!({"pin": "0420"})).0, 403, "{p}");
+            }
+        }
+        guest_of(&t, true, true);
+        t.who(Some("stranger@z.com")); // a guest is listed, but this is not them
+        assert_eq!(t.post("/session", json!({})).0, 403);
+        assert!(t.log().is_empty());
+    }
+
     #[test]
     fn second_agent_on_same_port_refused() {
         let t = T::new();
@@ -636,7 +805,7 @@ mod tests {
 
     #[test]
     fn behind_helper_only_the_secret_makes_a_caller_known() {
-        let fake = Arc::new(Fake { login: Mutex::new(Some("owner@gmail.com".into())), log: Mutex::new(vec![]), ai: Mutex::new((false, false)), bodies: Mutex::default() });
+        let fake = Arc::new(Fake { login: Mutex::new(Some("owner@gmail.com".into())), log: Mutex::new(vec![]), ai: Mutex::new((false, false)), bodies: Mutex::default(), guest: Mutex::new(None), admitted: AtomicBool::new(false), ask_ok: AtomicBool::new(false) });
         let agent = Arc::new(Agent { owner: "owner@gmail.com".into(), whois: fake.clone(), hooks: fake.clone(), secret: Some("s3cret".into()), approvals: Default::default() });
         let run = serve("127.0.0.1:0", agent).unwrap();
         let post = |hs: &[(&str, &str)]| {

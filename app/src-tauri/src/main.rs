@@ -9,6 +9,7 @@ mod clipboard;
 mod commands;
 mod control;
 mod files;
+mod guests;
 mod input;
 mod instance;
 mod keys;
@@ -93,7 +94,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             state, sign_in, switch_account, set_hosting, hosts, wake, host_action, settings, save_settings, advanced, save_advanced, play, set_autostart, session, disconnect,
-            update_check, update_install, update_progress, set_ai, approve_state, approve_set, approve_enrol, approve_remove, approve_decide, choose_inbox, send_files, pick_and_send, allow
+            update_check, update_install, update_progress, set_ai, approve_state, approve_set, approve_enrol, approve_remove, approve_decide, open_link, guests, guest_add, guest_remove, guest_answer, guest_end, choose_inbox, send_files, pick_and_send, allow
         ])
         .build(context())
         .expect("failed to build Solinear")

@@ -44,7 +44,7 @@ const views = {
     { label: "End session", hint: `${MOD}+Q`, run: () => { call("toolbar_end"); closeMenu(); } },
   ] }),
   desktop: () => ({ title: "Desktop", items: [
-    ...(info.screens || []).slice(0, 12).map((s, i) => ({ label: `Screen ${i + 1}` + (s.w ? `  (${s.w}×${s.h})` : ""), check: s.id === info.current_screen,
+    ...(info.shared ? [] : info.screens || []).slice(0, 12).map((s, i) => ({ label: `Screen ${i + 1}` + (s.w ? `  (${s.w}×${s.h})` : ""), check: s.id === info.current_screen,
       run: () => { switchScreen(s.id); closeMenu(); } })),
     "sep", { note: "Changes below reconnect the stream" },
     { label: "Quality", go: () => choice("Quality", "quality", [["Smoother", "smoother"], ["Auto", "auto"], ["Sharper", "sharper"]]) },
@@ -55,11 +55,12 @@ const views = {
     { label: "Reverse scroll", check: !!opts.reverse_scroll, run: () => reconnect({ reverse_scroll: !opts.reverse_scroll }) },
   ] }),
   keyboard: () => ({ title: "Keyboard and shortcuts", items: [
+    ...(info.shared ? [{ note: "This PC is shared with you: its power and system actions are the owner's." }] : [
     act("lock", "Lock"), confirmAct("signout", "Sign out"), confirmAct("restart", "Restart"), confirmAct("shutdown", "Shut down"),
     "sep",
     act("explorer", macHost() ? "Finder" : "File Explorer"),
     act("taskmgr", macHost() ? "Activity Monitor" : "Task Manager"),
-    act("control", macHost() ? "System Settings" : "Control Panel"),
+    act("control", macHost() ? "System Settings" : "Control Panel")]),
   ] }),
 };
 

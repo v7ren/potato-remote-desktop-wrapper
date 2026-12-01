@@ -64,7 +64,7 @@ changed -> `{"status": true, "restarted": bool}`. `/info.screens[].id` is the Ap
 
 The owner check: the caller's Tailscale login must equal the host's own login (case-insensitive). The agent
 listens on `127.0.0.1:57980` only; the helper's tailnet proxy sets `X-Solinear-Login` and `X-Solinear-Secret`, and
-the login counts only when the secret matches this run's random one. Loopback alone is never trusted.
+the login counts only when the secret matches this run's random one. The proxy also sets `X-Solinear-Device` (the caller's device name) and only lets the owner and listed guests through. Loopback alone is never trusted.
 
 Older (Python) hosts: `/info` screens have no `id`. The app gives them `#<n>` (main screen first) and switches
 those live with Ctrl+Alt+Shift+F<n+1> once Moonlight's log shows the first video packet.
@@ -97,15 +97,16 @@ Every control request needs `Authorization: Bearer <token>`, else 401. Errors: `
 
 | request | response |
 |---|---|
-| `GET /status` | `{state: "NeedsLogin"\|"Starting"\|"Running", auth_url: str\|null, self: {name, ip, login}\|null, peers: [{name, ip, online, os, direct: bool, relay: str\|null, relay_name: str\|null}]}` (`relay` = DERP region code and `relay_name` its long name, e.g. "hkg" / "Hong Kong", only while the path is relayed; a client must accept helpers without these three) (`self` only when Running; `ip` = first 100.x IPv4; peers sorted by name) |
+| `GET /status` | `{state: "NeedsLogin"\|"Starting"\|"Running", auth_url: str\|null, self: {name, ip, login}\|null, peers: [{name, ip, online, os, shared: bool, owner?: str, direct: bool, relay: str\|null, relay_name: str\|null}]}` (`relay` = DERP region code and `relay_name` its long name, e.g. "hkg" / "Hong Kong", only while the path is relayed; a client must accept helpers without these three) (`shared: true, owner: <login>` = another account's machine shared into this one, shown to a guest as "Shared with you"; `self` only when Running; `ip` = first 100.x IPv4; peers sorted by name) |
 | `POST /login` | `{auth_url}`: starts interactive login if not Running (waits up to ~10s for the URL); `null` if already Running |
 | `POST /logout` | `{ok: true}`; also stops host and connect forwarding. Call `/login` afterwards for another account |
 | `GET /whois?ip=` | `{login: str\|null}` |
 | `GET /ping?ip=` | `{direct: bool, ms: num\|null, relay: str\|null, relay_name: str\|null}` (disco ping, 5s timeout; failure gives `false, null, null, null`; `relay`/`relay_name` as in `/status`, set only when relayed; older helpers omit them) |
 | `POST /host {enabled, owner, agent, secret}` | `{ok: true}`. Enabled: listens on the tailnet on TCP 57984/57989/57990/58010 and UDP 57998/57999/58000/58002, forwarding each to `127.0.0.1:<same port>`; peers whose login is not `owner` (case-insensitive; whois cached 60s per IP) are dropped. Also tailnet TCP 57980 = reverse proxy to `agent` (`host:port`) that deletes incoming `X-Solinear-*` headers and sets `X-Solinear-Login` (caller login, or empty) and `X-Solinear-Secret`. Non-owners are NOT blocked there: the agent decides (403). UDP: one local socket per remote ip:port, 60s idle timeout. `enabled:false` closes everything. Fails (500) if not on the tailnet yet or a port is taken |
+| `POST /guests {guests: [{login, expires, admit}]}` | `{ok: true}`: who from other accounts may reach this host (replaces the list; also kept across `/host`). `expires` unix s (0 = never); `admit` unix s until which the guest may reach the streaming ports (0 = not now). A listed, unexpired guest may reach the agent (TCP 57980); the streaming ports (TCP 57984/57989/58010, UDP) only while `admit` is in the future; never TCP 57990 (the server's settings page, owner only). Everyone else from another account is dropped as before (agent port: 403) |
 | `POST /connect {ip}` | `{ok: true}`: client side. Listens on `[::1]` (IPv6 only, so a local Apollo holding the IPv4 ports does not clash) on the same TCP/UDP ports and forwards over the tailnet to `<ip>:<same port>`. Replaces the previous target. Point Moonlight at `[::1]:57989` |
 | `POST /disconnect` | `{ok: true}` |
-| `ANY /peer/<ip>/agent/<path...>` | proxies method, query, body and Content-Type to `http://<ip>:57980/<path>` through tsnet, 30s timeout (a host restarting its server takes up to 20s); returns the agent's status and body (502 `{error}` if unreachable) |
+| `ANY /peer/<ip>/agent/<path...>` | proxies method, query, body and Content-Type to `http://<ip>:57980/<path>` through tsnet, 75s timeout (a guest's first call waits up to 60 s for the owner) (a host restarting its server takes up to 20s); returns the agent's status and body (502 `{error}` if unreachable) |
 
 ## AI control
 
@@ -222,3 +223,46 @@ Agent endpoints (owner login, like all others):
 - `POST /approve/status {id}` -> `{state: pending|running|denied|expired|done, status?, result?}` (a finished result is handed over once).
 MCP: `ai_op` sees `{pending}` and polls `approve_status` (control endpoint, every 2 s, up to 150 s), then returns the result or
 "Denied" / "not approved in 60 s". A fleet call asks once per host (each host holds its own request). `ai_call` adds `from` (this device's name).
+
+## Guests (item 4; guests.rs, agent.rs, apollo.rs, presence.rs)
+
+The owner shares the host machine with a friend's Tailscale account in Tailscale's own admin console (device
+sharing; Solinear runs no server). Everything else is decided on the host. Config `guests: [{login (lower case),
+name, perms: {view: true, input, clipboard, files}, expires (unix s | null), ask (default true)}]`; the host page
+(This PC -> Guests) lists, adds (login, limits, 1 hour / 1 day / 1 week / no limit) and removes them, with a how-to
+and a link to https://login.tailscale.com/admin/machines (`open_link`, that URL only). On a Mac host Sunshine has
+no per-device limits: a guest always has full control and the UI says so.
+
+Roles in the agent (`Agent::handle`): owner (login = the host's) does everything as before; a guest (listed and not
+expired, `Hooks::guest`) may call only `guests::allowed`: `POST /pair`, `/cancel`, `/session`, and `/clip/get`,
+`/clip/set` (perm clipboard), `/file/put` (perm files); `GET /info` is open. Everything else is 403 "Guests can't
+do that": `/ai/*` (even with AI control on), run/jobs, `/input` (phone controller), `/action` (lock, sign out,
+restart, shutdown, sleep, update, ...), `/keys`, `/screen`, hot corners. Anyone else: 403 as before. A guest's
+`/session` ignores `blackout` and `lock` (the host's own settings apply). `/pair` names the device
+`guest:<login> / <device>` (device = `X-Solinear-Device`), the server's certificate name that carries the guest's
+permissions. A guest's `/cancel` restarts the Windows server only when nobody is streaming.
+
+Ask on connect: a guest's `POST /session` is the first call of every connection (the client sends it before
+touching the streaming ports; `/pair` before it answers 403 "Ask to connect first"). With `ask` on it creates a
+pending request (host: system notification, window to the front, dialog "<login> wants to stream this PC" Allow /
+Deny, event `guest-request`, commands `guests` / `guest_answer`); no answer in 60 s (`ASK_WAIT`) is Deny (403).
+Allowed = admitted for `ADMIT_SECS` (1 hour, never past `expires`); the host pushes the list to the helper
+(`POST /guests`) before answering, so the ports open for them. With `ask` off the admission is immediate. The
+admission ends with the stream (presence End) and guests ask again. The client calls `/session` a second time
+after pairing: that applies the guest's permissions (below). Wait up to 75 s for this first call.
+
+Limits (Windows, Apollo): `apollo::grant_all_perms` (runs on every owner `/keys`, at hosting start and on a
+guest's `/session`) gives owner devices every permission and a `guest:` device only list+view+launch
+(0x07000000) plus input (0x1F00) / clipboard (0x30000) / files (0xC0000) as allowed, never `server_cmd`; a
+`guest:` certificate whose guest is gone is unpaired. Mac (Sunshine): no limits.
+
+Expiry / Remove / End: every 2 s while hosting `guests_tick` drops expired guests (removed from config and the
+helper, certificate unpaired, stream ended). `guest_remove(login)` does the same at once. The "now streaming"
+popup names the guest ("<device> (guest <login>) is now streaming this PC"); the host window shows a bar with
+End (`guest_end`: Windows `/api/clients/disconnect`, Mac unpair; admission revoked). Events: `guest-request`,
+`guests-changed`, `guest-stream` ({login, client} | null).
+
+Client side: `hosts` marks `shared: true, owner` and sets `ai_control: false` for machines shared in (so MCP and
+the fleet tools skip them) and lists no sleeping shared PCs; the Devices page has a "Shared with you" section
+(no power menu); `play` asks first (see above), skips `/screen` and `/keys`; the toolbar hides host actions and
+screen switching (`toolbar_info.shared`); `host_action` / `toolbar_action` refuse locally.

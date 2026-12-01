@@ -8,6 +8,7 @@ use crate::files;
 use crate::control;
 use crate::agent::{self, Agent, Hooks};
 use crate::apollo;
+use crate::guests::{self, Guest, Perms};
 use crate::moonlight::{self, Opts};
 use crate::net::{Net, Status};
 use crate::screens::{self, Screen};
@@ -40,6 +41,8 @@ struct Session {
     /// moonlight printed an `error` line: the stream is retried when it ends (moonlight::reconnect_delay)
     errored: bool,
     tries: u32,
+    /// a PC shared into this account by someone else: no power actions, no screen switching
+    shared: bool,
 }
 
 pub struct App {
@@ -61,6 +64,8 @@ pub struct App {
     pub presence: crate::presence::Presence,
     /// "Ask my phone first" (approve.rs); changed only by the commands below
     approvals: Arc<Approvals>,
+    /// guests waiting to be let in, and who is admitted (guests.rs)
+    gate: guests::Gate,
 }
 
 /// Tailnet name prefix of a Solinear Waker (waker/), the ESP32 that sends Wake-on-LAN at home.
@@ -125,6 +130,38 @@ impl Hooks for HostHooks {
     }
     fn paired(&self, name: &str) {
         self.app.emit("toast", format!("New device paired: {name}"));
+    }
+    fn guest(&self, login: &str) -> Option<Guest> {
+        guests::live(&guests::list(&self.app.cfg.lock().unwrap()), login, guests::now())
+    }
+    fn guest_admitted(&self, g: &Guest) -> bool {
+        self.app.gate.admit_until(&g.login, guests::now()) > 0
+    }
+    fn guest_ask(&self, g: &Guest, device: &str) -> bool {
+        let now = guests::now();
+        let until = (now + guests::ADMIT_SECS).min(g.expires.unwrap_or(u64::MAX));
+        if !g.ask {
+            self.app.gate.admit(&g.login, until);
+        } else {
+            let app = self.app.clone();
+            let (login, dev) = (g.login.clone(), device.to_string());
+            let ok = self.app.gate.ask(&g.login, device, guests::ASK_WAIT, now, move |id| app.guest_request(id, &login, &dev));
+            self.app.emit("guests-changed", ());
+            if !ok {
+                return false;
+            }
+        }
+        self.app.push_guests(); // the helper opens the streaming ports for them before they get the answer
+        true
+    }
+    fn guest_session(&self, g: &Guest, client: &str) {
+        apollo::grant_all_perms(&self.app.cfg.lock().unwrap().clone()); // their picks, on a certificate that was just paired
+        self.app.presence.request_guest(client, &g.login);
+    }
+    fn guest_cancel(&self) {
+        if !MAC && self.app.presence.streaming().is_none() && self.app.server.restart().is_ok() {
+            moonlight::wait_for_server("127.0.0.1", Duration::from_secs(20));
+        }
     }
     fn cancel(&self, ip: &str) {
         if MAC {
@@ -265,7 +302,135 @@ impl App {
             receiver: files::Receiver::default(),
             presence: Default::default(),
             approvals,
+            gate: Default::default(),
         })
+    }
+
+    // --- guests (guests.rs) ---
+    /// Tell the helper who from other accounts may reach this host now.
+    pub fn push_guests(&self) {
+        let list = guests::helper_list(&guests::list(&self.cfg.lock().unwrap()), &self.gate, guests::now());
+        let _ = self.net.guests(&list);
+    }
+
+    /// A guest wants to stream: the dialog on the host, the window up front, a system notification.
+    fn guest_request(&self, id: u64, login: &str, device: &str) {
+        self.emit("guest-request", json!({"id": id, "login": login, "device": device}));
+        let text = format!("{login} wants to stream this {}", if MAC { "Mac" } else { "PC" });
+        if let Some(h) = self.handle.get() {
+            use tauri_plugin_notification::NotificationExt;
+            let _ = h.notification().builder().title("Solinear").body(&text).show(); // not switchable: it needs an answer
+            crate::tray::show_window(h);
+        }
+        self.toast(&text);
+    }
+
+    /// The pending requests, the guests and who streams now (for the host page).
+    pub fn guests(self: &Arc<Self>) -> R {
+        let (list, now) = (guests::list(&self.cfg.lock().unwrap()), guests::now());
+        let streaming = self.presence.guest();
+        Ok(json!({
+            "mac": MAC, // Sunshine has no per-device limits: a Mac guest always has full control
+            "guests": list.iter().map(|g| {
+                let mut v = g.to_json();
+                v["admitted"] = (self.gate.admit_until(&g.login, now) > 0).into();
+                v["streaming"] = streaming.as_ref().is_some_and(|(l, _)| *l == g.login).into();
+                v
+            }).collect::<Vec<_>>(),
+            "pending": self.gate.pending().into_iter().map(|(id, login, device)| json!({"id": id, "login": login, "device": device})).collect::<Vec<_>>(),
+            "streaming": streaming.map(|(login, client)| json!({"login": login, "client": client})),
+        }))
+    }
+
+    fn save_guests(&self, list: &[Guest]) {
+        self.save_cfg(|c| {
+            c.insert("guests".into(), Value::Array(list.iter().map(Guest::to_json).collect()));
+        });
+        self.push_guests();
+        self.emit("guests-changed", ());
+    }
+
+    /// Add (or change) a guest. `expires_in`: seconds from now, None = no limit.
+    pub fn guest_add(self: &Arc<Self>, login: String, name: String, input: bool, clipboard: bool, files: bool,
+                     expires_in: Option<u64>, ask: bool) -> R {
+        let login = login.trim().to_lowercase();
+        if login.len() < 3 || login.len() > 120 || login.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err("Type the guest's Tailscale login (usually their email address).".into());
+        }
+        if self.net.status().ok().and_then(|s| s.login).is_some_and(|me| me.eq_ignore_ascii_case(&login)) {
+            return Err("That is your own account: your devices need no guest access.".into());
+        }
+        let perms = if MAC { Perms::FULL } else { Perms { input, clipboard, files } };
+        let name = name.trim().chars().take(64).collect::<String>();
+        let g = Guest { name: if name.is_empty() { login.clone() } else { name }, login: login.clone(), perms,
+                        expires: expires_in.filter(|s| *s > 0).map(|s| guests::now() + s), ask };
+        let mut list = guests::list(&self.cfg.lock().unwrap());
+        list.retain(|x| x.login != login);
+        list.push(g);
+        self.save_guests(&list);
+        self.guests()
+    }
+
+    /// Remove a guest: out of the helper's list, their stream ended, their certificate forgotten.
+    pub fn guest_remove(self: &Arc<Self>, login: String) -> R {
+        let login = login.to_lowercase();
+        let mut list = guests::list(&self.cfg.lock().unwrap());
+        list.retain(|x| x.login != login);
+        self.gate.forget(&login);
+        self.save_guests(&list);
+        self.end_guests(Some(login), true);
+        self.guests()
+    }
+
+    /// The host's answer to a pending "wants to stream this PC".
+    pub fn guest_answer(self: &Arc<Self>, id: u64, allow: bool) -> R {
+        let now = guests::now();
+        let list = guests::list(&self.cfg.lock().unwrap());
+        let until = |login: &str| (now + guests::ADMIT_SECS).min(guests::live(&list, login, now).and_then(|g| g.expires).unwrap_or(u64::MAX));
+        let login = self.gate.pending().into_iter().find(|p| p.0 == id).map(|p| p.1);
+        self.gate.answer(id, allow, login.as_deref().map_or(now, until));
+        self.emit("guests-changed", ());
+        self.guests()
+    }
+
+    /// End the guest stream that is running now (they ask again to come back).
+    pub fn guest_end(self: &Arc<Self>) -> R {
+        if let Some((login, _)) = self.presence.guest() {
+            self.gate.forget(&login);
+            self.push_guests();
+            self.end_guests(Some(login), false);
+        }
+        self.guests()
+    }
+
+    fn end_guests(&self, only: Option<String>, unpair: bool) {
+        if !self.is_host() {
+            return;
+        }
+        let cfg = self.cfg.lock().unwrap().clone();
+        std::thread::spawn(move || apollo::end_guests(&cfg, only.as_deref(), unpair));
+    }
+
+    /// A stream ended: guests must ask again, and the host page drops its End button.
+    pub fn guest_stream_ended(&self) {
+        self.gate.revoke_all();
+        self.push_guests();
+        self.emit("guest-stream", Value::Null);
+    }
+
+    /// Every couple of seconds while hosting: guests whose time is up are removed and disconnected.
+    pub fn guests_tick(&self) {
+        let now = guests::now();
+        let list = guests::list(&self.cfg.lock().unwrap());
+        let (gone, keep): (Vec<Guest>, Vec<Guest>) = list.into_iter().partition(|g| g.expired(now));
+        if gone.is_empty() {
+            return;
+        }
+        for g in &gone {
+            self.gate.forget(&g.login);
+            self.end_guests(Some(g.login.clone()), true);
+        }
+        self.save_guests(&keep);
     }
 
     pub fn cfg_bool(&self, key: &str, default: bool) -> bool {
@@ -284,7 +449,7 @@ impl App {
         self.cfg.lock().unwrap().get("host").and_then(Value::as_bool).unwrap_or(false)
     }
 
-    fn emit(&self, event: &str, payload: impl serde::Serialize + Clone) {
+    pub fn emit(&self, event: &str, payload: impl serde::Serialize + Clone) {
         if let Some(h) = self.handle.get() {
             let _ = h.emit(event, payload);
         }
@@ -497,6 +662,7 @@ impl App {
                     apollo::grant_all_perms(&c);
                 });
                 *self.cfg.lock().unwrap() = cfg;
+                self.push_guests();
                 let host = me.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(moonlight::hostname);
                 crate::presence::watch(self, login, host);
             }
@@ -623,6 +789,12 @@ impl App {
                 }
                 // this PC's own installed Tailscale (our helper is a separate node, e.g. "ren-1")
                 info["this_device"] = (p.name == me).into();
+                if p.shared {
+                    // someone else's PC shared with this account: AI agents and the controller never use it
+                    info["shared"] = true.into();
+                    info["owner"] = p.owner.clone().into();
+                    info["ai_control"] = false.into();
+                }
                 Some(info)
             })).collect();
             jobs.into_iter().filter_map(|j| j.join().ok().flatten()).collect()
@@ -643,11 +815,20 @@ impl App {
             w
         };
         let waker = all.iter().any(|p| p.online && p.name.starts_with(WAKER));
-        let asleep: Vec<Value> = all.iter().filter(|p| !found.iter().any(|h| h["ip"] == p.ip.as_str()))
+        let asleep: Vec<Value> = all.iter().filter(|p| !p.shared && !found.iter().any(|h| h["ip"] == p.ip.as_str()))
             .filter_map(|p| saved.get(&p.ip).map(|s| json!({"name": s["name"], "os": s["os"], "ip": p.ip, "online": false, "wakeable": waker})))
             .collect();
         found.extend(asleep);
         Ok(Value::Array(found))
+    }
+
+    /// Open the one page the guest how-to links to (never any other address).
+    pub fn open_link(self: &Arc<Self>, url: String) -> R {
+        if url != "https://login.tailscale.com/admin/machines" {
+            return Err("Not allowed.".into());
+        }
+        open_url(&url);
+        Ok(json!({"ok": true}))
     }
 
     /// Wake a sleeping host: every waker on the tailnet broadcasts its Wake-on-LAN packet (waker/), then wait
@@ -750,7 +931,7 @@ impl App {
         std::thread::spawn(move || {
             let remote = |app: &Arc<App>| match app.net.agent("POST", &ip, "/clip/get", Some(json!({})), Duration::from_secs(5)) {
                 Ok((200, v)) => Ok(v["text"].as_str().map(clipboard::norm)),
-                Ok((404, _)) => Err(()), // an older host
+                Ok((404 | 403, _)) => Err(()), // an older host, or a guest who may not use its clipboard
                 _ => Ok(None),           // a hiccup: try again next round
             };
             let mut last_local = clipboard::get().map(|t| clipboard::norm(&t));
@@ -876,6 +1057,18 @@ impl App {
 
     pub fn play(self: &Arc<Self>, ip: String, name: String, screen: Option<String>) -> R {
         let net = &*self.net;
+        let shared = net.peers().ok().and_then(|ps| ps.into_iter().find(|p| p.ip == ip)).is_some_and(|p| p.shared);
+        let screen = screen.filter(|_| !shared); // a guest can't make the host switch screens
+        if shared {
+            // before anything reaches the host's streaming server: its owner is asked, up to a minute
+            self.stage(&ip, "Waiting for the owner to let you in");
+            match net.agent("POST", &ip, "/session", Some(json!({"client": moonlight::hostname()})), Duration::from_secs(75)) {
+                Ok((200, _)) => {}
+                Ok((404, _)) => return Self::fail("That PC's Solinear is too old for guests."),
+                Ok((_, v)) => return Self::fail(v["error"].as_str().unwrap_or("The owner didn't let you in.")),
+                Err(e) => return Self::fail(&format!("Couldn't reach that PC: {e}")),
+            }
+        }
         self.stage(&ip, "Reaching the PC");
         let addr = match net.connect(&ip) {
             Ok(a) => a,
@@ -896,7 +1089,7 @@ impl App {
         }
         let cfg = self.cfg.lock().unwrap().clone();
         self.stage(&ip, "Setting up the keyboard");
-        moonlight::match_keys(net, &ip, &addr, cfg.get("match_keys").and_then(Value::as_bool).unwrap_or(true));
+        moonlight::match_keys(net, &ip, &addr, cfg.get("match_keys").and_then(Value::as_bool).unwrap_or(true), shared);
         let info = moonlight::agent_info(net, &ip).unwrap_or(Value::Null);
         let screens = screens::from_info(&info);
         let chosen = screen.as_ref().and_then(|id| screens.iter().find(|s| &s.id == id))
@@ -937,7 +1130,7 @@ impl App {
             id, ip, addr, name, os: info["os"].as_str().unwrap_or("windows").into(), screens,
             current_screen: chosen.map(|c| c.id).unwrap_or_default(), opts, child, ctl,
             stage: in_stream_toolbar.then(|| "Opening the stream".to_string()),
-            gaming: false, errored: false, tries: 0,
+            gaming: false, errored: false, tries: 0, shared,
         });
         drop(slot);
         if let Some(n) = live {
@@ -1022,7 +1215,7 @@ impl App {
     }
 
     fn info_of(s: &Session) -> Value {
-        json!({"name": s.name, "ip": s.ip, "os": s.os, "screens": s.screens, "current_screen": s.current_screen, "gaming": s.gaming,
+        json!({"name": s.name, "ip": s.ip, "os": s.os, "shared": s.shared, "screens": s.screens, "current_screen": s.current_screen, "gaming": s.gaming,
                "rect": moonlight::window_rect(s.child.id()),
                "opts": {"quality": s.opts.quality, "size": size_text(s.opts.size), "fps": s.opts.fps,
                         "hdr": s.opts.hdr, "display_mode": s.opts.display_mode, "reverse_scroll": s.opts.reverse_scroll}})
@@ -1073,6 +1266,9 @@ impl App {
         // held throughout, so the session watcher doesn't see the old stream die and end the session
         let mut g = self.session.lock().unwrap();
         let s = g.as_mut().ok_or("No stream is running.")?;
+        if s.shared {
+            return Err("Guests can't switch screens.".into());
+        }
         let screen = s.screens.iter().find(|x| x.id == id).ok_or("Unknown screen.")?.clone();
         if s.current_screen == id {
             return Ok(Self::info_of(s)); // already showing: never restart the stream for nothing
@@ -1112,7 +1308,7 @@ impl App {
     }
 
     pub fn toolbar_action(self: &Arc<Self>, name: String) -> R {
-        let ip = self.with_session(|s| Ok(s.ip.clone()))?;
+        let ip = self.with_session(|s| if s.shared { Err("Not available on a PC shared with you.".to_string()) } else { Ok(s.ip.clone()) })?;
         let (code, v) = moonlight::agent_post(&*self.net, &ip, "/action", json!({"action": name}))?;
         if code != 200 {
             return Err(v["error"].as_str().unwrap_or("The host refused.").into());
@@ -1122,6 +1318,9 @@ impl App {
 
     /// A device card's menu: restart, shut down or sleep a host, no stream needed.
     pub fn host_action(self: &Arc<Self>, ip: String, name: String) -> R {
+        if self.net.peers().ok().and_then(|ps| ps.into_iter().find(|p| p.ip == ip)).is_some_and(|p| p.shared) {
+            return Err("Not available on a PC shared with you.".into());
+        }
         let (code, v) = moonlight::agent_post(&*self.net, &ip, "/action", json!({"action": name}))?;
         if code != 200 {
             return Err(v["error"].as_str().unwrap_or("The host refused.").into());
@@ -1246,6 +1445,12 @@ commands! {
     approve_decide(id: String, allow: bool);
     choose_inbox();
     allow(kind: String);
+    open_link(url: String);
+    guests();
+    guest_add(login: String, name: String, input: bool, clipboard: bool, files: bool, expires_in: Option<u64>, ask: bool);
+    guest_remove(login: String);
+    guest_answer(id: u64, allow: bool);
+    guest_end();
     send_files(ip: String, name: String, paths: Vec<String>);
     pick_and_send(ip: String, name: String, folder: bool);
 }

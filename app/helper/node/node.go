@@ -30,6 +30,7 @@ var (
 	tcpPorts  = []int{57984, 57989, 57990, 58010}
 	udpPorts  = []int{57998, 57999, 58000, 58002}
 	agentPort = 57980
+	webPort   = 57990 // the streaming server's settings page: owner only
 )
 
 type (
@@ -121,8 +122,9 @@ func forwardUDP(pc net.PacketConn, dial dialFunc, target string, allow allowFunc
 
 // ---- agent reverse proxy ----
 
-// agentProxy forwards to target, replacing any caller-supplied X-Solinear-* headers.
-func agentProxy(target *url.URL, secret string, login func(*http.Request) string) http.Handler {
+// agentProxy forwards to target, replacing any caller-supplied X-Solinear-* headers. who gives the caller's
+// login and device name ("" when unknown).
+func agentProxy(target *url.URL, secret string, who func(*http.Request) (string, string)) http.Handler {
 	return &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
 		pr.SetURL(target)
 		h := pr.Out.Header
@@ -131,7 +133,9 @@ func agentProxy(target *url.URL, secret string, login func(*http.Request) string
 				delete(h, k)
 			}
 		}
-		h.Set("X-Solinear-Login", login(pr.In))
+		login, device := who(pr.In)
+		h.Set("X-Solinear-Login", login)
+		h.Set("X-Solinear-Device", device)
 		h.Set("X-Solinear-Secret", secret)
 	}}
 }
@@ -167,8 +171,73 @@ func (g *group) close() {
 }
 
 type whoisEntry struct {
-	login string
-	at    time.Time
+	login, device string
+	at            time.Time
+}
+
+// Guest is a person on another Tailscale account the host owner let in. The host app decides what they may do;
+// here they are only let through to the agent, and to the streaming ports while Admit is in the future.
+type Guest struct {
+	Login   string `json:"login"`
+	Expires int64  `json:"expires"` // unix s; 0 = never
+	Admit   int64  `json:"admit"`   // unix s: may reach the streaming ports until then; 0 = not now
+}
+
+// policy decides who may reach what on a host. Owner: everything. A listed guest: the agent, and the streaming
+// ports (not the server's settings page) while admitted. Anyone else: nothing.
+type policy struct {
+	mu     sync.Mutex
+	owner  string
+	guests []Guest
+}
+
+func (p *policy) set(owner string, g []Guest) {
+	p.mu.Lock()
+	p.owner, p.guests = owner, g
+	p.mu.Unlock()
+}
+
+func (p *policy) setGuests(g []Guest) {
+	p.mu.Lock()
+	p.guests = g
+	p.mu.Unlock()
+}
+
+func (p *policy) guestList() []Guest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]Guest(nil), p.guests...)
+}
+
+func (p *policy) isOwner(login string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return login != "" && strings.EqualFold(login, p.owner)
+}
+
+// guest is the live entry for login (listed, not expired), or nil.
+func (p *policy) guest(login string, now time.Time) *Guest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := range p.guests {
+		g := p.guests[i]
+		if login != "" && strings.EqualFold(g.Login, login) && (g.Expires == 0 || g.Expires > now.Unix()) {
+			return &g
+		}
+	}
+	return nil
+}
+
+func (p *policy) allowAgent(login string, now time.Time) bool {
+	return p.isOwner(login) || p.guest(login, now) != nil
+}
+
+func (p *policy) allowStream(login string, now time.Time) bool {
+	if p.isOwner(login) {
+		return true
+	}
+	g := p.guest(login, now)
+	return g != nil && g.Admit > now.Unix()
 }
 
 type app struct {
@@ -182,10 +251,18 @@ type app struct {
 
 	whoisMu    sync.Mutex
 	whoisCache map[string]whoisEntry
+
+	pol policy
 }
 
 // loginOf returns the tailnet login of a remote ("ip:port" or ip), "" if unknown. Cached 60s per IP.
 func (a *app) loginOf(remote string) string {
+	l, _ := a.whoOf(remote)
+	return l
+}
+
+// whoOf is loginOf plus the caller's device name.
+func (a *app) whoOf(remote string) (string, string) {
 	ip := remote
 	if ap, err := netip.ParseAddrPort(remote); err == nil {
 		ip = ap.Addr().String()
@@ -194,18 +271,33 @@ func (a *app) loginOf(remote string) string {
 	e, ok := a.whoisCache[ip]
 	a.whoisMu.Unlock()
 	if ok && time.Since(e.at) < time.Minute {
-		return e.login
+		return e.login, e.device
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	res, err := a.lc.WhoIs(ctx, ip)
 	if err != nil || res.UserProfile == nil {
-		return "" // not cached: retry next time
+		return "", "" // not cached: retry next time
+	}
+	device := ""
+	if res.Node != nil {
+		device = shortName(res.Node.ComputedName, res.Node.Hostinfo.Hostname())
 	}
 	a.whoisMu.Lock()
-	a.whoisCache[ip] = whoisEntry{res.UserProfile.LoginName, time.Now()}
+	a.whoisCache[ip] = whoisEntry{res.UserProfile.LoginName, device, time.Now()}
 	a.whoisMu.Unlock()
-	return res.UserProfile.LoginName
+	return res.UserProfile.LoginName, device
+}
+
+// agentGate lets only the owner and listed guests reach the agent; the agent then decides by role.
+func (a *app) agentGate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !a.pol.allowAgent(a.loginOf(r.RemoteAddr), time.Now()) {
+			writeJSON(w, 403, map[string]any{"error": "This device is signed in to a different account."})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func plainDial(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -235,7 +327,9 @@ func (a *app) setHost(enabled bool, owner, agent, secret string) error {
 		return errors.New("not connected to the tailnet yet")
 	}
 	g := &group{}
-	allow := func(remote net.Addr) bool { return strings.EqualFold(a.loginOf(remote.String()), owner) }
+	a.pol.set(owner, a.pol.guestList())
+	ownerOnly := func(remote net.Addr) bool { return a.pol.isOwner(a.loginOf(remote.String())) }
+	stream := func(remote net.Addr) bool { return a.pol.allowStream(a.loginOf(remote.String()), time.Now()) }
 	fail := func(err error) error { g.close(); return err }
 	for _, p := range tcpPorts {
 		ln, err := a.srv.Listen("tcp", ":"+strconv.Itoa(p))
@@ -243,6 +337,10 @@ func (a *app) setHost(enabled bool, owner, agent, secret string) error {
 			return fail(err)
 		}
 		g.add(ln)
+		allow := stream
+		if p == webPort {
+			allow = ownerOnly // the server's own settings page
+		}
 		go forwardTCP(ln, plainDial, "127.0.0.1:"+strconv.Itoa(p), allow)
 	}
 	for _, p := range udpPorts { // tsnet's ListenPacket needs a concrete tailnet IP, not ":port"
@@ -251,13 +349,13 @@ func (a *app) setHost(enabled bool, owner, agent, secret string) error {
 			return fail(err)
 		}
 		g.add(pc)
-		go forwardUDP(pc, plainDial, "127.0.0.1:"+strconv.Itoa(p), allow, 60*time.Second)
+		go forwardUDP(pc, plainDial, "127.0.0.1:"+strconv.Itoa(p), stream, 60*time.Second)
 	}
 	ln, err := a.srv.Listen("tcp", ":"+strconv.Itoa(agentPort))
 	if err != nil {
 		return fail(err)
 	}
-	hs := &http.Server{Handler: agentProxy(target, secret, func(r *http.Request) string { return a.loginOf(r.RemoteAddr) })}
+	hs := &http.Server{Handler: a.agentGate(agentProxy(target, secret, func(r *http.Request) (string, string) { return a.whoOf(r.RemoteAddr) }))}
 	g.add(hs) // closes ln too
 	go hs.Serve(ln)
 	a.host = g
@@ -348,6 +446,8 @@ func (a *app) status(ctx context.Context) (map[string]any, error) {
 		self = map[string]string{"name": shortName(s.DNSName, s.HostName), "ip": firstV4(s.TailscaleIPs), "login": st.User[s.UserID].LoginName}
 	}
 	type peer struct {
+		Shared    bool   `json:"shared"`
+		Owner     string `json:"owner,omitempty"`
 		Name      string `json:"name"`
 		IP        string `json:"ip"`
 		Online    bool   `json:"online"`
@@ -360,6 +460,9 @@ func (a *app) status(ctx context.Context) (map[string]any, error) {
 	for _, p := range st.Peer {
 		if ip := firstV4(p.TailscaleIPs); ip != "" {
 			pr := peer{Name: shortName(p.DNSName, p.HostName), IP: ip, Online: p.Online, OS: p.OS, Direct: p.CurAddr != ""}
+			if st.Self != nil && p.UserID != st.Self.UserID { // another account's machine, shared into this one
+				pr.Shared, pr.Owner = true, st.User[p.UserID].LoginName
+			}
 			if !pr.Direct && p.Relay != "" {
 				pr.Relay, pr.RelayName = p.Relay, a.relayName(ctx, p.Relay)
 			}
@@ -447,6 +550,14 @@ func (a *app) routes() http.Handler {
 			reply(w, map[string]any{"ok": true}, a.setHost(b.Enabled, b.Owner, b.Agent, b.Secret))
 		}
 	})
+	// the host app's guest list: who from other accounts may reach this host (see policy)
+	mux.HandleFunc("POST /guests", func(w http.ResponseWriter, r *http.Request) {
+		var b struct{ Guests []Guest }
+		if decode(w, r, &b) {
+			a.pol.setGuests(b.Guests)
+			writeJSON(w, 200, map[string]any{"ok": true})
+		}
+	})
 	mux.HandleFunc("POST /connect", func(w http.ResponseWriter, r *http.Request) {
 		var b struct{ IP string }
 		if decode(w, r, &b) {
@@ -503,7 +614,7 @@ func (a *app) routes() http.Handler {
 		if r.URL.RawQuery != "" {
 			u += "?" + r.URL.RawQuery
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second) // a guest's first call waits up to 60 s for the owner
 		defer cancel()
 		// buffered, so the request carries a Content-Length: older (Python) agents ignore chunked bodies
 		// 1 MB: a file chunk (files.rs) or clipboard text; past that refuse, never pass on a cut-off body

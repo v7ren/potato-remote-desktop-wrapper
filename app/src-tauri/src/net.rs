@@ -27,6 +27,9 @@ pub struct Peer {
     pub direct: Option<bool>,
     pub relay: Option<String>,
     pub relay_name: Option<String>,
+    /// Another account's machine, shared into this one; `owner` is that account's login.
+    pub shared: bool,
+    pub owner: Option<String>,
 }
 
 pub trait Net: Whois {
@@ -46,6 +49,10 @@ pub trait Net: Whois {
     /// Make `ip`'s streaming server reachable for Moonlight; returns the address to give Moonlight.
     fn connect(&self, ip: &str) -> Result<String, String>;
     fn disconnect(&self) {}
+    /// Tell the helper who from other accounts may reach this host (guests.rs `helper_list`).
+    fn guests(&self, _list: &Value) -> Result<(), String> {
+        Ok(())
+    }
     fn stop(&self) {}
     /// One datagram to a tailnet peer, and its answer (Solinear Waker, waker/).
     fn udp(&self, _ip: &str, _port: u16, _data: &str) -> Result<String, String> {
@@ -196,6 +203,7 @@ impl Net for Helper {
         Ok(v["peers"].as_array().into_iter().flatten().filter_map(|p| Some(Peer {
             name: p["name"].as_str()?.into(), ip: p["ip"].as_str()?.into(), online: p["online"] == true,
             direct: p["direct"].as_bool(), relay: p["relay"].as_str().map(Into::into), relay_name: p["relay_name"].as_str().map(Into::into),
+            shared: p["shared"] == true, owner: p["owner"].as_str().map(Into::into),
         })).collect())
     }
     fn ping(&self, ip: &str) -> Result<(bool, Option<f64>), String> {
@@ -228,6 +236,9 @@ impl Net for Helper {
     }
     fn disconnect(&self) {
         let _ = self.ok("POST", "/disconnect", Some(json!({})));
+    }
+    fn guests(&self, list: &Value) -> Result<(), String> {
+        self.ok("POST", "/guests", Some(json!({"guests": list}))).map(|_| ())
     }
     fn udp(&self, ip: &str, port: u16, data: &str) -> Result<String, String> {
         // the helper retries for up to ~18 s (a relayed path to a microcontroller is slow)

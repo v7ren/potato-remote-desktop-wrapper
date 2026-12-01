@@ -33,7 +33,7 @@ func TestAgentProxyHeaders(t *testing.T) {
 	target, _ := url.Parse(agent.URL)
 
 	for _, login := range []string{"me@x.com", ""} {
-		p := httptest.NewServer(agentProxy(target, "sec", func(*http.Request) string { return login }))
+		p := httptest.NewServer(agentProxy(target, "sec", func(*http.Request) (string, string) { return login, "dev-" + login }))
 		req, _ := http.NewRequest("GET", p.URL+"/info", nil)
 		req.Header.Set("X-Solinear-Login", "owner@evil")
 		req.Header.Set("x-solinear-secret", "guess")
@@ -45,7 +45,7 @@ func TestAgentProxyHeaders(t *testing.T) {
 		}
 		resp.Body.Close()
 		p.Close()
-		if got.Get("X-Solinear-Login") != login || got.Get("X-Solinear-Secret") != "sec" ||
+		if got.Get("X-Solinear-Device") != "dev-"+login || got.Get("X-Solinear-Login") != login || got.Get("X-Solinear-Secret") != "sec" ||
 			got.Get("X-Solinear-Other") != "" || got.Get("X-Keep") != "yes" {
 			t.Errorf("login %q: bad headers %v", login, got)
 		}
@@ -166,5 +166,49 @@ func TestForwardTCP(t *testing.T) {
 		}
 		c.Close()
 		front.Close()
+	}
+}
+
+func TestGuestPolicy(t *testing.T) {
+	now := time.Unix(1000, 0)
+	var p policy
+	p.set("Owner@x.com", []Guest{
+		{Login: "friend@y.com", Admit: 2000},
+		{Login: "waiting@y.com"},                        // listed, not admitted: agent only
+		{Login: "old@y.com", Expires: 999, Admit: 2000}, // expired
+		{Login: "late@y.com", Expires: 1001, Admit: 2000},
+	})
+	type want struct{ agent, stream bool }
+	for login, w := range map[string]want{
+		"owner@x.com":    {true, true}, // any case
+		"OWNER@x.com":    {true, true},
+		"friend@y.com":   {true, true},
+		"Friend@Y.com":   {true, true},
+		"waiting@y.com":  {true, false},
+		"old@y.com":      {false, false},
+		"late@y.com":     {true, true},
+		"stranger@z.com": {false, false},
+		"":               {false, false},
+	} {
+		if g := p.allowAgent(login, now); g != w.agent {
+			t.Errorf("%q agent: got %v", login, g)
+		}
+		if g := p.allowStream(login, now); g != w.stream {
+			t.Errorf("%q stream: got %v", login, g)
+		}
+	}
+	// the admission runs out, and so does the guest
+	if p.allowStream("friend@y.com", time.Unix(2000, 0)) || p.allowAgent("late@y.com", time.Unix(1001, 0)) {
+		t.Error("expiry not honoured")
+	}
+	// a new list replaces the old one (Remove)
+	p.setGuests(nil)
+	if p.allowAgent("friend@y.com", now) || !p.allowAgent("owner@x.com", now) {
+		t.Error("remove did not take")
+	}
+	// no owner set: nobody, not even the empty login
+	var q policy
+	if q.allowAgent("", now) || q.isOwner("") {
+		t.Error("empty owner matched")
 	}
 }

@@ -9,7 +9,7 @@
 
 3. **Settings page, with Advanced inside it.** A normal Settings page for Solinear's own options (privacy mode below, etc.). Inside it, an **Advanced** page for the normal Moonlight settings (resolution, frame rate, bitrate, codec, HDR, audio, etc.) in our UI, instead of opening Moonlight's settings.
 
-4. **Guest access.** Share a host with someone on another Tailscale account (Tailscale device sharing), with host-side allow list, per-guest limits (Apollo client permissions), expiry, approve-on-connect and revoke. No server.
+4. **Guest access** (built on lane/guest; see app/CONTRACT.md "Guests"; untested with a real second account). Share a host with someone on another Tailscale account (Tailscale device sharing), with host-side allow list, per-guest limits (Apollo client permissions), expiry, approve-on-connect and revoke. No server.
 
 5. **Privacy mode: two separate toggles**, set in the Settings page (item 3):
    - **Black out**: the host's real monitors go black while someone is connected.
