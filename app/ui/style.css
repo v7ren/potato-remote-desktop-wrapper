@@ -130,8 +130,19 @@ main { flex: 1; overflow-y: auto; position: relative; }
 .host .files .btn-line { padding: 4px 10px; font-size: 11px; }
 .host .files .tiny { font-size: 10px; letter-spacing: .08em; color: var(--faint); }
 .host.drop { outline: 2px dashed var(--text); outline-offset: -6px; }
-.btn.update { width: 100%; margin-bottom: 10px; background: var(--red); color: #fff; }
-.btn.update[hidden] { display: none; }
+.strip { margin-bottom: 10px; padding: 10px; border: 1px solid var(--border-hi); background: var(--surface); }
+.strip[hidden], .strip-bar[hidden], .strip-notes[hidden], .link[hidden] { display: none; }
+.strip.err { border-color: var(--red); }
+.strip-row { display: flex; align-items: center; gap: 8px; }
+.strip-title { font: 600 12px "JetBrains Mono", monospace; color: var(--text); }
+.strip .btn { padding: 6px 10px; font-size: 11px; }
+.strip-x { border: 0; background: none; color: #888; font-size: 12px; padding: 4px; }
+.strip-x:hover { color: #fff; }
+.link { border: 0; background: none; padding: 0; color: var(--text); font: inherit; text-decoration: underline; }
+.strip-bar { height: 3px; margin-top: 8px; background: var(--border); }
+.strip-bar i { display: block; height: 100%; width: 0; background: var(--text); }
+.strip-notes { margin: 8px 0 0; white-space: pre-wrap; max-height: 120px; overflow: auto; }
+.badge.behind { margin-left: 6px; border-color: #8a6a1a; color: #e0a526; }
 .err { display: flex; gap: 8px; align-items: flex-start; font: 11px/1.5 "JetBrains Mono", monospace; color: #ddd; margin-top: -8px; }
 .err .led { margin-top: 5px; }
 .spin::after { content: "⠋"; animation: braille .8s linear infinite; font-family: "JetBrains Mono", monospace; }

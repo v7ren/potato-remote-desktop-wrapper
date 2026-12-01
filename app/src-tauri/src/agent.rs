@@ -18,6 +18,10 @@ pub trait Hooks: Send + Sync {
     fn paired(&self, _name: &str) {}
     fn cancel(&self, client_ip: &str);
     fn action(&self, name: &str) -> bool;
+    /// Start this host's own updater (same rules as the app's button); Err says why not now.
+    fn update(&self) -> Result<(), String> {
+        Err("not supported".into())
+    }
     /// True if the server restarted.
     fn keys(&self, client_os: &str) -> bool;
     /// True if the server restarted.
@@ -49,7 +53,7 @@ pub fn body_cap(path: &str) -> usize {
     if path == "/file/put" || path == "/clip/set" { crate::files::MAX_UPLOAD_BODY } else { MAX_BODY }
 }
 
-pub const ACTIONS: [&str; 10] = ["lock", "signout", "restart", "shutdown", "sleep", "explorer", "taskmgr", "control", "hotcorners-off", "hotcorners-on"];
+pub const ACTIONS: [&str; 11] = ["lock", "signout", "restart", "shutdown", "sleep", "explorer", "taskmgr", "control", "hotcorners-off", "hotcorners-on", "update"];
 
 pub struct Agent {
     pub owner: String,
@@ -104,6 +108,12 @@ impl Agent {
                 let name = s("action");
                 if !ACTIONS.contains(&name.as_str()) {
                     return err(400, "unknown action");
+                }
+                if name == "update" {
+                    return match self.hooks.update() {
+                        Ok(()) => (200, json!({"status": true})),
+                        Err(e) => err(409, &e),
+                    };
                 }
                 (200, json!({"status": self.hooks.action(&name)}))
             }
@@ -215,6 +225,10 @@ mod tests {
         fn action(&self, name: &str) -> bool {
             self.log.lock().unwrap().push(name.into());
             true
+        }
+        fn update(&self) -> Result<(), String> {
+            self.log.lock().unwrap().push("update".into());
+            Ok(())
         }
         fn keys(&self, os: &str) -> bool {
             self.log.lock().unwrap().push(format!("keys:{os}"));
@@ -344,9 +358,10 @@ mod tests {
         let t = T::new();
         assert_eq!(t.post("/action", json!({"action": "lock"})), (200, json!({"status": true})));
         assert_eq!(t.post("/action", json!({"action": "format c:"})).0, 400);
+        assert_eq!(t.post("/action", json!({"action": "update"})), (200, json!({"status": true})));
         t.who(Some("stranger@gmail.com"));
         assert_eq!(t.post("/action", json!({"action": "shutdown"})).0, 403);
-        assert_eq!(t.log(), ["lock"]);
+        assert_eq!(t.log(), ["lock", "update"]);
     }
 
     #[test]

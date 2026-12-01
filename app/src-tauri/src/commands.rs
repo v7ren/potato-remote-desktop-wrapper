@@ -114,7 +114,8 @@ impl HostHooks {
 impl Hooks for HostHooks {
     fn info(&self) -> Value {
         json!({"name": self.name, "solinear": 1, "os": if MAC { "mac" } else { "windows" }, "screens": screens::list(),
-               "ai_control": self.ai_allowed().0, "share": 1, "macs": apollo::macs(), "sleep": 1, "session": 1})
+               "ai_control": self.ai_allowed().0, "share": 1, "macs": apollo::macs(), "sleep": 1, "session": 1,
+               "build": crate::updater::current(), "update": 1})
     }
     fn submit(&self, pin: &str, name: &str, ip: &str) -> bool {
         apollo::submit_pin(&self.app.cfg.lock().unwrap().clone(), pin, name, ip)
@@ -133,6 +134,19 @@ impl Hooks for HostHooks {
     fn action(&self, name: &str) -> bool {
         crate::presence::bye(&self.app, name); // the waker learns "asleep" / "off" before the PC goes quiet
         apollo::run_action(name)
+    }
+    fn update(&self) -> Result<(), String> {
+        self.app.update_guard()?;
+        if crate::updater::check()["available"].is_null() {
+            return Err("Already up to date.".into());
+        }
+        let app = self.app.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = app.update_install() {
+                app.emit("toast", format!("Update failed: {e}"));
+            }
+        });
+        Ok(())
     }
     fn session(&self, blackout: bool, lock: bool, client: &str) {
         self.app.presence.request(blackout, lock, client);
@@ -1068,9 +1082,29 @@ impl App {
         Ok(crate::updater::check())
     }
 
-    /// Download the newer Mac build, then quit: a script swaps the app and reopens it.
+    pub fn update_progress(self: &Arc<Self>) -> R {
+        Ok(crate::updater::progress())
+    }
+
+    /// An update never lands mid-stream: not while this device plays one, nor while someone streams this host.
+    fn update_guard(&self) -> Result<(), String> {
+        if self.session.lock().unwrap().is_some() {
+            return Err("You're streaming right now. Update after you disconnect.".into());
+        }
+        if self.presence.streaming().is_some() {
+            return Err(format!("Someone is streaming this {}. Update after they disconnect.", if MAC { "Mac" } else { "PC" }));
+        }
+        Ok(())
+    }
+
+    /// Download and verify the newer build, then quit: an installer script takes over and reopens Solinear.
+    /// The streaming server stops first (on Windows that includes the SolinearStream service); the new app starts it.
     pub fn update_install(self: &Arc<Self>) -> R {
-        crate::updater::install()?;
+        crate::updater::install(|| {
+            self.update_guard()?; // again: a stream may have started during the download
+            self.server.stop();
+            Ok(())
+        })?;
         if let Some(h) = self.handle.get() {
             h.exit(0);
         }
@@ -1131,6 +1165,7 @@ commands! {
     disconnect();
     update_check();
     update_install();
+    update_progress();
     set_ai(control: bool, shell: bool);
     choose_inbox();
     allow(kind: String);

@@ -94,6 +94,16 @@ jobs:
           codesign --force --deep --sign - "$APP"
           ditto -c -k --keepParent "$APP" Solinear-mac.zip
 
+      - name: Sign the update file
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}  # base64 private key from `solinear sign --new`; set by the owner
+        run: |
+          # no secret, no .sig: the build still publishes, but the app refuses to update to it (updater.rs)
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then echo "no UPDATE_SIGNING_KEY, not signing"; exit 0; fi
+          printf %s "$UPDATE_SIGNING_KEY" > "$RUNNER_TEMP/update.key"
+          app/src-tauri/target/universal-apple-darwin/release/bundle/macos/Solinear.app/Contents/MacOS/solinear sign "$RUNNER_TEMP/update.key" Solinear-mac.zip
+          rm "$RUNNER_TEMP/update.key"
+
       - uses: actions/upload-artifact@v4
         with:
           name: Solinear-mac
@@ -108,4 +118,4 @@ jobs:
           cur=$(gh release view mac-build --json name --jq .name 2>/dev/null | sed -n 's/.*build //p')
           if [ "${cur:-0}" -gt "$SOLINEAR_BUILD" ]; then echo "build $cur is newer, not publishing"; exit 0; fi
           gh release delete mac-build --cleanup-tag --yes || true
-          gh release create mac-build Solinear-mac.zip --prerelease --target "$GITHUB_SHA" --title "Solinear for Mac · build $SOLINEAR_BUILD" --notes "Built from $GITHUB_SHA. Solinear on the Mac updates itself from this release."
+          gh release create mac-build Solinear-mac.zip $(ls Solinear-mac.zip.sig 2>/dev/null) --prerelease --target "$GITHUB_SHA" --title "Solinear for Mac · build $SOLINEAR_BUILD" --notes "$(git log -1 --pretty=%s). Built from $GITHUB_SHA. Solinear on the Mac updates itself from this release."

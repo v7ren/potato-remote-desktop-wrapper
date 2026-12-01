@@ -149,3 +149,28 @@ Waker heartbeat: while hosting, every 60 s (and at each stream start/end) `here 
 online tailnet peer named `solinear-waker*` (UDP 9); the LAN IP is the interface with the default route.
 `bye sleep` (action `sleep`) or `bye off` (`shutdown`, `restart`) is sent first, waiting at most 4 s. Not sent:
 a sleep or shutdown started on the PC itself (the Waker's ARP check covers it).
+
+## Updates (updater.rs, release-windows.ps1, mac.yml)
+
+Every desktop build has a build number: CI's run number on the Mac, `release-windows.ps1` (published build + 1) on
+Windows, both as env `SOLINEAR_BUILD` at compile time. A build without one never updates itself. Releases are
+pre-releases titled "Solinear for Mac|Windows · build N" (tags `mac-build`, `windows-build`; the notes are "What's
+new"), assets `Solinear-mac.zip` / `Solinear-windows.msi`, each with `<name>.sig`: base64 ed25519 over the file's
+bytes. The public key is the first non-`#` line of `src-tauri/update-key.pub` (compiled in; it ships as a
+PLACEHOLDER that verifies nothing). Make a pair with `solinear sign --new <key file>`; sign with
+`solinear sign <key file> <file>` (writes `<file>.sig`; the private key never goes in the repo, the Mac's CI signs
+with the secret `UPDATE_SIGNING_KEY` and skips the `.sig` without it). A release without the `.sig`, a lower or equal
+build, or a non-github.com URL is not offered; a download whose signature fails is deleted, not installed.
+
+Commands: `update_check` -> `{current, available, notes}`; `update_install` downloads, verifies, stops the streaming
+server (Windows: the SolinearStream service too), starts the installer and quits (errors: streaming now, someone
+streaming this host, bad signature, already updating); `update_progress` -> `{stage: "downloading"|"installing"|null,
+done, total}`. Never mid-stream: refused while this app plays a stream (`session`) or presence.rs says someone streams
+this host. The download goes to the app's own drive and is deleted afterwards. Windows: a hidden PowerShell waits for
+Solinear to quit, runs `msiexec /i <msi> /passive /norestart` (the MSI upgrades in place), removes the download and
+starts Solinear again (also when msiexec fails). Mac: the existing swap script, which also removes the download.
+
+Host agent: `/info` adds `"build": N|null, "update": 1`; `POST /action {action: "update"}` (owner only) starts the
+host's own updater with the same rules and answers `{status: true}` at once (409 `{error}` if streaming or already
+current; a later failure shows as a toast on the host). The device list shows an amber build badge on a host behind
+this app's newest known build and "Update this PC" in its menu.

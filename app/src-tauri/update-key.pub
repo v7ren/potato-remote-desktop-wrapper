@@ -1,0 +1,3 @@
+# PLACEHOLDER, NOT A REAL KEY: nothing verifies against it, so no update installs until it is replaced.
+# Replace the line below with the base64 public key from `solinear sign --new <key file>` (it writes <key file>.pub).
+UExBQ0VIT0xERVItTk9ULUEtUkVBTC1LRVktMDAwMCE=

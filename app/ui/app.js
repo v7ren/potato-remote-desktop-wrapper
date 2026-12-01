@@ -152,7 +152,7 @@ async function loadHosts(force) {
     if (!up) r.down = true;
     else if (r.down || Date.now() - r.at > 300000) restarts.delete(ip);  // answers again (or gave up waiting)
   }
-  const sig = JSON.stringify([list, live, [...restarts.keys()]]);
+  const sig = JSON.stringify([list, live, [...restarts.keys()], latestBuild()]);
   if (sig === hostSig && !force) return;   // don't rebuild (and steal focus) when nothing changed
   hostSig = sig;
   $("navCount").textContent = pad2(list.length);
@@ -174,8 +174,10 @@ $("scanBtn").onclick = async (e) => {
 
 // ip -> {down}: hosts we restarted, shown as "Restarting…" until they have gone down and answer again
 const restarts = new Map();
+const behind = (host) => latestBuild() > 0 && !host.this_device && (host.build || 0) < latestBuild();  // runs an older Solinear
 const hostMenu = (host) => {
-  const items = [["restart", "Restart"], ["shutdown", "Shut down"], ...(host.sleep === 1 ? [["sleep", "Sleep"]] : [])];
+  const items = [["restart", "Restart"], ["shutdown", "Shut down"], ...(host.sleep === 1 ? [["sleep", "Sleep"]] : []),
+    ...(host.update === 1 && behind(host) ? [["update", "Update this PC"]] : [])];
   const pop = h("div.menu", { hidden: true }, items.map(([act, label]) =>
     Object.assign(h("button", { role: "menuitem" }, label), { onclick: () => { pop.hidden = true; confirmAct(host, act, label); } })));
   const b = h("button.kebab", { "aria-label": `${host.name} actions`, "aria-haspopup": "menu", title: "Restart, shut down" }, "⋮");
@@ -189,14 +191,14 @@ function confirmAct(host, act, label) {
   const yes = h("button.btn", {}, label.toUpperCase());
   const back = h("div.modal", {}, h("div.dlg", { role: "alertdialog", "aria-label": `${label} ${host.name}` },
     h("p", {}, `${label} ${host.name}?`),
-    h("p.muted.tiny", {}, act === "restart" ? "Anything unsaved on it may be lost." : act === "shutdown" ? "You can wake it again from here if you have a Waker." : "It wakes again from here."),
+    h("p.muted.tiny", {}, act === "update" ? `Installs build ${latestBuild()} and restarts Solinear there. It waits if someone is streaming it.` : act === "restart" ? "Anything unsaved on it may be lost." : act === "shutdown" ? "You can wake it again from here if you have a Waker." : "It wakes again from here."),
     h("div.row", {}, Object.assign(h("button.btn-line", {}, "Cancel"), { onclick: close }), yes)));
   yes.onclick = async () => {
     close();
     try {
       await invoke("host_action", { ip: host.ip, name: act });
-      if (act === "restart") restarts.set(host.ip, { down: false, at: Date.now() });
-      toast(act === "restart" ? `Restarting ${host.name}…` : `${label} sent to ${host.name}.`);
+      if (act === "restart" || act === "update") restarts.set(host.ip, { down: false, at: Date.now() });
+      toast(act === "restart" ? `Restarting ${host.name}…` : act === "update" ? `Updating ${host.name}…` : `${label} sent to ${host.name}.`);
       loadHosts(true);
     } catch (e) { toast(`Couldn't ${label.toLowerCase()} ${host.name}: ${e}`); }
   };
@@ -278,7 +280,8 @@ function hostCard(host) {
         h("div.nm", {}, h("span.led" + (streaming ? ".red.pulse" : host.online ? ".on" : ""), { title: streaming ? "Streaming" : host.online ? "Online" : "Offline" }), h("b", { title: host.name }, host.name),
           streaming && h("span.tag.live", {}, live.stage ? "CONNECTING" : "STREAMING"),
           host.this_device && h("span.tag", { title: "The PC you're using now. Streaming it shows a screen inside a screen: handy only for testing." }, "THIS DEVICE")),
-        h("span.badge", {}, badge)),
+        h("span.badge", {}, badge),
+        !restarting && host.online && behind(host) && h("span.badge.behind", { title: `Runs an older Solinear than build ${latestBuild()}` }, host.build ? `build ${host.build}` : "old build")),
       menu),
     h("div.bottom", {}, pick, btn),
     stage,
@@ -369,26 +372,49 @@ async function loadAdvanced() {
 // ---------- boot ----------
 listen("toast", (e) => toast(e.payload));
 listen("state-changed", () => { hostSig = ""; refresh(); });
-listen("session-changed", () => loadHosts(true));
+listen("session-changed", () => loadHosts(true).then(paintStrip));
 listen("play-stage", (e) => {
   const ui = hostUi.get(e.payload.ip);
   if (ui) { ui.stage = e.payload.text; ui.repaint?.(); }
 });
-// ---------- updates (Mac builds from GitHub) ----------
+// ---------- updates (builds from GitHub): the strip at the bottom of the sidebar ----------
+// state: ready (Build N is ready) | dl (downloading, installing) | err (failed, Retry)
+const upd = { current: null, build: null, notes: "", state: "ready", err: "", p: null, dismissed: null };
+const latestBuild = () => Math.max(upd.current || 0, upd.build || 0);  // what the devices should be running
+function paintStrip() {
+  const strip = $("strip"), installing = upd.state === "dl" && upd.p?.stage === "installing";
+  strip.hidden = !upd.build || upd.dismissed === upd.build;
+  if (strip.hidden) return;
+  const dl = upd.state === "dl", err = upd.state === "err", p = upd.p || {};
+  const waits = !dl && !err && live;  // never mid-stream: the button waits for the stream to end
+  $("sTitle").textContent = err ? "Update failed" : installing ? `Installing build ${upd.build}` : dl ? `Downloading build ${upd.build}` : `Build ${upd.build} is ready`;
+  $("sSub").textContent = err ? upd.err : installing ? "Solinear restarts by itself" : dl ? (p.total ? `${mb(p.done)} of ${mb(p.total)}` : "Starting…")
+    : waits ? "Waits until you stop streaming" : `You have build ${upd.current}`;
+  $("sNew").hidden = dl || err || !upd.notes;
+  $("sBtn").hidden = installing; $("sBtn").textContent = err ? "Retry" : "Update"; $("sBtn").disabled = dl || waits;
+  $("sBar").hidden = !dl; $("sFill").style.width = (installing || !p.total ? 100 : (p.done / p.total) * 100) + "%";
+  $("sX").hidden = installing; strip.classList.toggle("err", err);
+  $("sNotes").hidden = $("sNotes").hidden || dl || err; $("sNotes").textContent = upd.notes;
+}
 async function checkUpdate() {
-  const b = $("updateBtn");
   let u;
   try { u = await invoke("update_check"); } catch (e) { return; }
   if (u.current != null && !$("version").textContent.includes("build")) $("version").textContent += " · build " + u.current;
-  b.hidden = !u.available;
-  if (!u.available || b.disabled) return;
-  b.replaceChildren(`UPDATE · BUILD ${u.available}`);
-  b.onclick = async () => {
-    b.disabled = true; b.replaceChildren(h("span.spin"), "DOWNLOADING");
-    try { await invoke("update_install"); }  // the app quits and reopens as the new build
-    catch (e) { toast("Couldn't update: " + e); b.disabled = false; checkUpdate(); }
-  };
+  if (upd.state === "dl") return;
+  const changed = latestBuild();
+  Object.assign(upd, { current: u.current, build: u.available, notes: u.notes || "" });
+  paintStrip();
+  if (latestBuild() !== changed) { hostSig = ""; loadHosts(); }  // device badges compare with it
 }
+$("sNew").onclick = () => { $("sNotes").hidden = !$("sNotes").hidden; };
+$("sX").onclick = () => { upd.dismissed = upd.build; paintStrip(); };
+$("sBtn").onclick = async () => {
+  upd.state = "dl"; upd.err = ""; upd.p = null; paintStrip();
+  const poll = setInterval(async () => { try { upd.p = await invoke("update_progress"); paintStrip(); } catch {} }, 500);
+  try { await invoke("update_install"); }  // the app quits and reopens as the new build
+  catch (e) { upd.state = "err"; upd.err = String(e); }
+  clearInterval(poll); paintStrip();
+};
 checkUpdate();
 setInterval(checkUpdate, 6 * 3600 * 1000);
 window.__TAURI__.app?.getVersion?.().then(v => ($("version").textContent = "v" + v)).catch(() => {});

@@ -6,10 +6,11 @@
   const hosts = [
     { name: "Gaming-PC", ip: "100.64.0.2", os: "windows", online: true, direct: true, ms: 12, path: "Direct · 12 ms", sleep: 1, this_device: true, share: 1,
       screens: [{ id: "\\\\.\\DISPLAY1", name: "Display 1", w: 2560, h: 1440, primary: true }, { id: "\\\\.\\DISPLAY2", name: "Display 2", w: 1920, h: 1080, primary: false }] },
-    { name: "Office PC", ip: "100.64.0.4", os: "windows", online: true, direct: false, ms: 180, path: "Relayed through Hong Kong · 180 ms", screens: [{ id: "1", name: "Display 1", w: 1920, h: 1080, primary: true }] },
+    { name: "Office PC", ip: "100.64.0.4", os: "windows", online: true, direct: false, ms: 180, build: 40, update: 1, path: "Relayed through Hong Kong · 180 ms", screens: [{ id: "1", name: "Display 1", w: 1920, h: 1080, primary: true }] },
     { name: "Studio Mac", ip: "100.64.0.3", os: "mac", online: false, wakeable: true, direct: false, ms: null, screens: [{ id: "1", name: "Built-in", w: 3024, h: 1964, primary: true }] },
   ];
   const q = new URLSearchParams(location.search);
+  let mockT = 0;
   let adv = q.has("adv") ? { adv_fps: 60, adv_bitrate: 40, adv_codec: "HEVC" } : {};
   if (q.has("signedin")) st.signed_in = true;
   if (q.has("empty")) hosts.length = 0;
@@ -37,8 +38,9 @@
   pick_and_send: () => ({ ok: true, files: 2 }),
   send_files: () => ({ ok: true, files: 1 }),
   set_ai: ({ control, shell }) => (settings = { ...settings, ai_control: control, ai_shell: control && shell }),
-    update_check: () => ({ current: 41, available: q.has("update") ? 42 : null }),
-    update_install: () => new Promise(() => {}),
+    update_check: () => ({ current: 41, available: q.has("update") ? 42 : null, notes: "Update this PC from another device.\nSafer updates: signed files." }),
+    update_install: async () => { if (q.has("fail")) { await wait(2500); throw "The signature doesn't match."; } return new Promise(() => {}); },
+    update_progress: () => { const t = (mockT ||= Date.now()); const d = Math.min(1, (Date.now() - t) / 8000); return { stage: d < 1 ? "downloading" : "installing", done: d * 43e6, total: 43e6 }; },
     session: () => (q.has("live") ? { ip: "100.64.0.2", name: "Gaming-PC", screen: 2, screens: 2 } : null),
     disconnect: () => ({ ok: true }),
     play: async ({ name }) => { await wait(1500); return name === "Studio Mac" ? { ok: false, error: "Studio Mac isn't reachable." } : { ok: true, error: null }; },

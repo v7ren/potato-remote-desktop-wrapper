@@ -76,7 +76,7 @@ flowchart LR
 
 ### Windows
 
-1. Download `Solinear_x.y.z_x64_en-US.msi` from [Releases](../../releases) and run it. If SmartScreen warns, click **More info → Run anyway**.
+1. Download `Solinear_x.y.z_x64_en-US.msi` from [Releases](../../releases) and run it. Later builds update themselves from the [windows-build release](../../releases/tag/windows-build) (signed; never while a stream is running). If SmartScreen warns, click **More info → Run anyway**.
 2. Open Solinear and click **Sign in with Tailscale**.
 3. On the PC you want to stream **from**, open **This PC** and turn on **Let my other devices stream this PC**.
 4. On the device you want to stream **to**, click **Play** next to that PC.
