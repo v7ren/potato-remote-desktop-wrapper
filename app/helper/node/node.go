@@ -174,6 +174,7 @@ type whoisEntry struct {
 type app struct {
 	srv *tsnet.Server
 	lc  *local.Client
+	hc  *http.Client // one for all peer calls: tsnet builds a new Transport per HTTPClient() call
 
 	mu     sync.Mutex // guards host, client
 	host   *group
@@ -317,6 +318,18 @@ func firstV4(ips []netip.Addr) string {
 	return ""
 }
 
+// relayName is the long DERP region name for a region code ("hkg" -> "Hong Kong"), or nil.
+func (a *app) relayName(ctx context.Context, code string) any {
+	if dm, err := a.lc.CurrentDERPMap(ctx); err == nil && code != "" {
+		for _, r := range dm.Regions {
+			if r.RegionCode == code && r.RegionName != "" {
+				return r.RegionName
+			}
+		}
+	}
+	return nil
+}
+
 func (a *app) status(ctx context.Context) (map[string]any, error) {
 	st, err := a.lc.Status(ctx)
 	if err != nil {
@@ -335,15 +348,22 @@ func (a *app) status(ctx context.Context) (map[string]any, error) {
 		self = map[string]string{"name": shortName(s.DNSName, s.HostName), "ip": firstV4(s.TailscaleIPs), "login": st.User[s.UserID].LoginName}
 	}
 	type peer struct {
-		Name   string `json:"name"`
-		IP     string `json:"ip"`
-		Online bool   `json:"online"`
-		OS     string `json:"os"`
+		Name      string `json:"name"`
+		IP        string `json:"ip"`
+		Online    bool   `json:"online"`
+		OS        string `json:"os"`
+		Direct    bool   `json:"direct"`
+		Relay     any    `json:"relay"`
+		RelayName any    `json:"relay_name"`
 	}
 	peers := []peer{}
 	for _, p := range st.Peer {
 		if ip := firstV4(p.TailscaleIPs); ip != "" {
-			peers = append(peers, peer{shortName(p.DNSName, p.HostName), ip, p.Online, p.OS})
+			pr := peer{Name: shortName(p.DNSName, p.HostName), IP: ip, Online: p.Online, OS: p.OS, Direct: p.CurAddr != ""}
+			if !pr.Direct && p.Relay != "" {
+				pr.Relay, pr.RelayName = p.Relay, a.relayName(ctx, p.Relay)
+			}
+			peers = append(peers, pr)
 		}
 	}
 	sort.Slice(peers, func(i, j int) bool { return peers[i].Name < peers[j].Name })
@@ -408,10 +428,13 @@ func (a *app) routes() http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		res, err := a.lc.Ping(ctx, ip, tailcfg.PingDisco)
-		out := map[string]any{"direct": false, "ms": nil}
+		out := map[string]any{"direct": false, "ms": nil, "relay": nil, "relay_name": nil}
 		if err == nil && res.Err == "" {
 			out["direct"] = res.Endpoint != ""
 			out["ms"] = res.LatencySeconds * 1000
+			if res.Endpoint == "" && res.DERPRegionCode != "" {
+				out["relay"], out["relay_name"] = res.DERPRegionCode, a.relayName(ctx, res.DERPRegionCode)
+			}
 		}
 		writeJSON(w, 200, out)
 	})
@@ -497,7 +520,7 @@ func (a *app) routes() http.Handler {
 		if ct := r.Header.Get("Content-Type"); ct != "" {
 			req.Header.Set("Content-Type", ct)
 		}
-		resp, err := a.srv.HTTPClient().Do(req)
+		resp, err := a.hc.Do(req)
 		if err != nil {
 			writeJSON(w, 502, map[string]any{"error": err.Error()})
 			return
@@ -545,7 +568,7 @@ func Start(o Options) (*Node, error) {
 		srv.Close()
 		return nil, err
 	}
-	a := &app{srv: srv, lc: lc, whoisCache: map[string]whoisEntry{}}
+	a := &app{srv: srv, lc: lc, hc: srv.HTTPClient(), whoisCache: map[string]whoisEntry{}}
 	go http.Serve(ln, requireToken(o.Token, a.routes()))
 	return &Node{Addr: ln.Addr(), a: a, ln: ln}, nil
 }
