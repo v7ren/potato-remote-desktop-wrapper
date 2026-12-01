@@ -94,11 +94,6 @@ fn image(v: &Value) -> Value {
     json!({"type": "image", "data": v["image"], "mimeType": v["mime"].as_str().unwrap_or("image/png")})
 }
 
-/// Where an approval will be asked before a command starts on any computer (item 20: the phone shows the command
-/// and the host list once; an Err here stops it). Every route that starts a user's command calls it. A no-op for now.
-fn approve_command(_ctl: &dyn Ctl, _command: &str, _hosts: &[Value]) -> Result<(), String> {
-    Ok(())
-}
 
 /// Which computers a fleet call means (`want`: "all", one name, a list of names, or absent = all), as
 /// (those to use, rows for those skipped and why). Only online computers that allow AI control are used.
@@ -178,15 +173,34 @@ fn fan<A: Sync, T: Send>(items: &[A], f: impl Fn(&A) -> T + Sync) -> Vec<T> {
     })
 }
 
+/// One AI request to a host. A host asking its owner's phone first answers `{pending: id}`: wait for the answer
+/// (the host runs exactly what it stored), at most `APPROVAL_WAIT`.
 fn ai_op(ctl: &dyn Ctl, ip: &Value, op: &str, body: Value) -> Result<Value, String> {
-    ctl.call("ai_call", json!({"ip": ip, "op": op, "body": body}))
+    ai_op_wait(ctl, ip, op, body, APPROVAL_WAIT, Duration::from_secs(2))
+}
+const APPROVAL_WAIT: Duration = Duration::from_secs(150); // 60 s to answer + the command's own 25 s
+fn ai_op_wait(ctl: &dyn Ctl, ip: &Value, op: &str, body: Value, budget: Duration, step: Duration) -> Result<Value, String> {
+    let v = ctl.call("ai_call", json!({"ip": ip, "op": op, "body": body}))?;
+    let Some(id) = v["pending"].as_str() else { return Ok(v) };
+    let end = Instant::now() + budget;
+    loop {
+        std::thread::sleep(step);
+        let s = ctl.call("approve_status", json!({"ip": ip, "id": id}))?;
+        match s["state"].as_str().unwrap_or("") {
+            "done" if s["status"] == 200 => return Ok(s["result"].clone()),
+            "done" => return Err(s["result"]["error"].as_str().unwrap_or("failed").to_string()),
+            "denied" => return Err("Denied: the owner said no on their phone or PC. Do not retry.".into()),
+            "expired" => return Err("Nobody approved it within 60 s, so it was not run.".into()),
+            _ if Instant::now() >= end => return Err("Still waiting for the owner's approval; it was not run.".into()),
+            _ => {}
+        }
+    }
 }
 
 /// `run` on several computers at once.
 fn run_hosts(ctl: &dyn Ctl, a: &Value) -> Result<Value, String> {
     let command = a["command"].as_str().filter(|c| !c.trim().is_empty()).ok_or("command missing")?;
     let (hosts, mut rows) = split_hosts(&all_hosts(ctl)?, &a["hosts"]);
-    approve_command(ctl, command, &hosts)?;
     let secs = a["timeout_sec"].as_f64().map_or(20, |t| t.round() as u64);
     rows.extend(fan(&hosts, |h| row(h, ai_op(ctl, &h["ip"], "run", json!({"command": command, "timeout_sec": secs})), false)));
     Ok(table(rows))
@@ -263,7 +277,6 @@ fn call_tool(ctl: &dyn Ctl, name: &str, a: &Value) -> Result<Vec<Value>, String>
         "run_all" => {
             let command = a["command"].as_str().filter(|c| !c.trim().is_empty()).ok_or("command missing")?;
             let (hosts, skipped) = split_hosts(&all_hosts(ctl)?, &a["hosts"]);
-            approve_command(ctl, command, &hosts)?;
             let secs = a["timeout_s"].as_u64().unwrap_or(600).clamp(1, 1800);
             return Ok(vec![text(&fleet_jobs(ctl, hosts, skipped, |_| command.to_string(), secs, false, JOB_WAIT, Duration::from_secs(1)))]);
         }
@@ -276,7 +289,7 @@ fn call_tool(ctl: &dyn Ctl, name: &str, a: &Value) -> Result<Vec<Value>, String>
         _ => {}
     }
     let ip = pick(ctl, a["host"].as_str())?;
-    let ai = |op: &str, body: Value| ctl.call("ai_call", json!({"ip": ip, "op": op, "body": body}));
+    let ai = |op: &str, body: Value| ai_op(ctl, &json!(ip), op, body);
     match name {
         "screenshot" => {
             let v = ai("screenshot", json!({}))?;
@@ -489,6 +502,31 @@ mod tests {
         assert_eq!(row(&hosts[0], Ok(json!({"done": true, "exit_code": 1, "stdout_tail": ""})), false)["status"], "failed");
     }
 
+    /// A host that asks its owner's phone first: `pending`, then waiting, then the answer.
+    struct Asks(Mutex<u32>, &'static str);
+    impl Ctl for Asks {
+        fn call(&self, name: &str, _args: Value) -> Result<Value, String> {
+            let mut n = self.0.lock().unwrap();
+            *n += 1;
+            match (name, *n) {
+                ("ai_call", _) => Ok(json!({"pending": "r1"})),
+                (_, 2) => Ok(json!({"state": "pending"})),
+                _ => Ok(match self.1 {
+                    "done" => json!({"state": "done", "status": 200, "result": {"exit_code": 0}}),
+                    s => json!({"state": s}),
+                }),
+            }
+        }
+    }
+    #[test]
+    fn a_pending_run_waits_for_the_owner() {
+        let w = |c: &Asks| ai_op_wait(c, &json!("1"), "run", json!({}), Duration::from_secs(5), Duration::from_millis(1));
+        assert_eq!(w(&Asks(Mutex::new(0), "done")).unwrap()["exit_code"], 0);
+        assert!(w(&Asks(Mutex::new(0), "denied")).unwrap_err().starts_with("Denied"));
+        assert!(w(&Asks(Mutex::new(0), "expired")).unwrap_err().contains("60 s"));
+        let slow = Asks(Mutex::new(0), "pending");
+        assert!(ai_op_wait(&slow, &json!("1"), "run", json!({}), Duration::ZERO, Duration::from_millis(1)).unwrap_err().contains("waiting"));
+    }
     #[test]
     fn file_search_uses_fixed_commands() {
         assert!(safe_name("report 2026.pdf").is_ok() && safe_name("*.pdf").is_ok());

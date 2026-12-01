@@ -17,6 +17,8 @@ uuid = { version = "1", features = ["v4"] }
 rand = "0.8"
 png = "0.18" # already in the build (Tauri's icons): screenshots for AI control
 base64 = "0.21"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8"] } # verifies the phone's approval signatures (item 20)
+sha2 = "0.10" # key fingerprint shown on both devices
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

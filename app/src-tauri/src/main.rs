@@ -2,6 +2,7 @@
 
 mod admin;
 mod agent;
+mod approve;
 mod apollo;
 mod autostart;
 mod clipboard;
@@ -88,7 +89,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             state, sign_in, switch_account, set_hosting, hosts, wake, host_action, settings, save_settings, advanced, save_advanced, play, set_autostart, session, disconnect,
-            update_check, update_install, set_ai, choose_inbox, send_files, pick_and_send, allow
+            update_check, update_install, set_ai, approve_state, approve_set, approve_enrol, approve_remove, approve_decide, choose_inbox, send_files, pick_and_send, allow
         ])
         .build(context())
         .expect("failed to build Solinear")

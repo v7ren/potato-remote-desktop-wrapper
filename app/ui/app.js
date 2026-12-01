@@ -330,6 +330,46 @@ for (const id of ["ai_control", "ai_shell"]) $(id).onclick = async () => {
   want[id === "ai_control" ? "control" : "shell"] = !settings[id];
   try { settings = await invoke("set_ai", want); paintSettings(); } catch (e) { toast("Couldn't save: " + e); }
 };
+// ---------- "Ask my phone first": the switch, the phone, and the questions that wait (host's own window only) ----------
+let appr = { ask: false, approver: null, enrol: null, pending: [] };
+function paintApprover() {
+  $("approve_ask").setAttribute("aria-checked", String(!!appr.ask));
+  $("approverRow").hidden = !appr.approver;
+  if (appr.approver) $("approverName").textContent = `Approver: ${appr.approver.device} (key ${appr.approver.fingerprint})`;
+}
+$("approve_ask").onclick = async () => {
+  try { appr = await invoke("approve_set", { ask: !appr.ask }); paintApprover(); } catch (e) { toast("Couldn't save: " + e); }
+};
+$("approverRemove").onclick = () => {
+  if (!confirm(`Stop using ${appr.approver.device} to approve? AI actions will then wait for you here.`)) return;
+  invoke("approve_remove").then((a) => { appr = a; paintApprover(); }).catch((e) => toast("Couldn't remove: " + e));
+};
+let askDlg = null, askKey = "";
+async function pollApprovals() {
+  try { appr = await invoke("approve_state"); } catch (e) { return; }
+  paintApprover();
+  const e = appr.enrol, p = appr.pending[0];
+  const key = e ? "e" + e.fingerprint : p ? "p" + p.id : "";
+  if (key === askKey) return;
+  askKey = key;
+  askDlg?.remove(); askDlg = null;
+  if (!key) return;
+  const answer = (fn) => () => { fn().then((a) => { appr = a; paintApprover(); }).catch((x) => toast(String(x))); };
+  const buttons = e
+    ? [["Don't allow", () => invoke("approve_enrol", { accept: false })], ["Use this phone", () => invoke("approve_enrol", { accept: true })]]
+    : [["Deny", () => invoke("approve_decide", { id: p.id, allow: false })], ["Allow", () => invoke("approve_decide", { id: p.id, allow: true })]];
+  const body = e
+    ? [h("p", {}, `Use ${e.device} to approve AI actions${appr.approver ? ", instead of " + appr.approver.device : ""}?`),
+       h("p.muted.tiny", {}, `Its key is ${e.fingerprint}. It must show the same code. If you didn't just start this on your phone, don't allow it.`)]
+    : [h("p", {}, p.kind === "command" ? `An AI agent (${p.from}) wants to run:` : `An AI agent (${p.from}) wants to use this computer.`),
+       p.kind === "command" ? h("pre.mono", { style: "white-space:pre-wrap;max-height:40vh;overflow:auto" }, p.summary) : "",
+       h("p.muted.tiny", {}, "No answer in a minute counts as Deny. You can also answer on your phone.")];
+  askDlg = h("div.modal", {}, h("div.dlg", { role: "alertdialog", "aria-label": "AI approval" }, ...body,
+    h("div.row", {}, ...buttons.map(([t, f], i) => Object.assign(h(i ? "button.btn" : "button.btn-line", {}, t), { onclick: answer(f) })))));
+  document.body.append(askDlg);
+}
+setInterval(pollApprovals, 2000);
+pollApprovals();
 async function loadSettings() {
   try { settings = await invoke("settings"); paintSettings(); } catch (e) { toast("Couldn't load settings: " + e); }
 }

@@ -130,8 +130,7 @@ and AI-off ones with a reason. `agent.rs` AI_OPS / SHELL_OPS and `ai_call` hold 
 MCP tools added: `run` takes `hosts` (names or `"all"`) and fans out in parallel; `run_all {command, hosts?, timeout_s?}`
 (jobs, waits ~50 s); `job_status {host, id}`; `find_file {name, hosts?}` (fixed per-OS search); `ui_tree`, `ui_click`,
 `ui_type`, `ui_find`, `wait_for {text, timeout_s}`, `zoom`. Fleet calls return `{summary, results: [{host, ip, status:
-ok|failed|running|lost|skipped, exit_code, stdout, stderr, error|reason, job_id}]}`. The approval check for item 20 goes in
-`mcp.rs` `approve_command` (called before any command starts; a no-op now). Mac accessibility tree is not compiled or run yet.
+ok|failed|running|lost|skipped, exit_code, stdout, stderr, error|reason, job_id}]}`. Approval (item 20) is enforced on the host; see "Ask my phone first" below. Mac accessibility tree is not compiled or run yet.
 
 ## Clipboard and files
 
@@ -166,3 +165,25 @@ Waker heartbeat: while hosting, every 60 s (and at each stream start/end) `here 
 online tailnet peer named `solinear-waker*` (UDP 9); the LAN IP is the interface with the default route.
 `bye sleep` (action `sleep`) or `bye off` (`shutdown`, `restart`) is sent first, waiting at most 4 s. Not sent:
 a sleep or shutdown started on the PC itself (the Waker's ARP check covers it).
+
+## Ask my phone first (approve.rs, TODO item 20)
+
+Host-side switch (`approve_ask` in config.json; `/info` has `"approve": 1` while on) and one enrolled approver
+phone (`approver: {pubkey, device}`), changed only by Tauri commands in the Solinear window: `approve_state` ->
+`{ask, approver: {device, fingerprint}|null, enrol: {device, fingerprint}|null, pending: [{id, kind, summary, from, expires_in}]}`,
+`approve_set {ask}`, `approve_enrol {accept}` (the person at the PC accepts the phone that asked to enrol),
+`approve_remove`, `approve_decide {id, allow}` (answer at the PC, no signature). Each returns the same state.
+
+With the switch on, `/ai/run`, `/ai/job/start`, and the first AI op after 10 idle minutes (`kind: "session"`; `job/poll`
+is never asked) are not run: the agent stores `{id, nonce, kind, op, body, summary, from}` for 60 s and answers
+`202 {pending: id}` (429 with 16 waiting). Allow runs exactly the stored op and body, never anything re-sent. Expired = denied.
+Agent endpoints (owner login, like all others):
+- `POST /approve/enroll {pubkey, device}`: pubkey = base64 X.509 SubjectPublicKeyInfo DER of an EC P-256 key. `{waiting: true}` until
+  the person at the PC confirms, then `{enrolled: true}`; poll it. The PC dialog shows the key's fingerprint (sha256 of the base64
+  text, first 4 bytes as `AB12-CD34`); the phone shows the same.
+- `GET /approve/wait?seen=id,id`: long poll (25 s) -> `{pending: [{id, nonce, kind, summary, from, expires_in}]}` of requests not in `seen`.
+- `POST /approve/answer {id, allow, sig}`: sig = base64 DER ECDSA-SHA256 over the text `id|nonce|true` or `id|nonce|false` by the
+  approver's key. 403 bad signature / no approver, 404 unknown, 409 already answered, 410 expired.
+- `POST /approve/status {id}` -> `{state: pending|running|denied|expired|done, status?, result?}` (a finished result is handed over once).
+MCP: `ai_op` sees `{pending}` and polls `approve_status` (control endpoint, every 2 s, up to 150 s), then returns the result or
+"Denied" / "not approved in 60 s". A fleet call asks once per host (each host holds its own request). `ai_call` adds `from` (this device's name).

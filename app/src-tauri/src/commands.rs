@@ -1,6 +1,7 @@
 //! The Tauri commands (see CONTRACT.md) and the app state they share. Everything network-dependent goes
 //! through `net::Net`.
 use crate::admin;
+use crate::approve::{Approvals, Approver};
 use crate::autostart;
 use crate::clipboard;
 use crate::files;
@@ -58,6 +59,8 @@ pub struct App {
     receiver: files::Receiver,
     /// who is streaming this host, and what its client asked for (presence.rs)
     pub presence: crate::presence::Presence,
+    /// "Ask my phone first" (approve.rs); changed only by the commands below
+    approvals: Arc<Approvals>,
 }
 
 /// Tailnet name prefix of a Solinear Waker (waker/), the ESP32 that sends Wake-on-LAN at home.
@@ -114,7 +117,8 @@ impl HostHooks {
 impl Hooks for HostHooks {
     fn info(&self) -> Value {
         json!({"name": self.name, "solinear": 1, "os": if MAC { "mac" } else { "windows" }, "screens": screens::list(),
-               "ai_control": self.ai_allowed().0, "share": 1, "macs": apollo::macs(), "sleep": 1, "session": 1})
+               "ai_control": self.ai_allowed().0, "share": 1, "macs": apollo::macs(), "sleep": 1, "session": 1,
+               "approve": self.app.approvals.ask() as u8})
     }
     fn submit(&self, pin: &str, name: &str, ip: &str) -> bool {
         apollo::submit_pin(&self.app.cfg.lock().unwrap().clone(), pin, name, ip)
@@ -187,6 +191,9 @@ impl Hooks for HostHooks {
         let b = |k| c.get(k).and_then(Value::as_bool).unwrap_or(false);
         (b("ai_control"), b("ai_control") && b("ai_shell"))
     }
+    fn asked(&self, summary: &str) {
+        self.app.toast(&format!("An AI agent asks to: {summary}. Allow or deny it on your phone or in Solinear's settings."));
+    }
     fn ai(&self, op: &str, body: &Value) -> (u16, Value) {
         {
             let mut seen = self.ai_noticed.lock().unwrap();
@@ -225,8 +232,11 @@ impl Hooks for HostHooks {
 
 impl App {
     pub fn new(net: Arc<dyn Net>) -> Arc<App> {
+        let cfg = store::load();
+        let approver = cfg.get("approver").and_then(|a| Some(Approver { pubkey: a["pubkey"].as_str()?.into(), device: a["device"].as_str()?.into() }));
+        let approvals = Arc::new(Approvals::new(cfg.get("approve_ask").and_then(Value::as_bool).unwrap_or(false), approver));
         Arc::new(App {
-            cfg: Mutex::new(store::load()),
+            cfg: Mutex::new(cfg),
             net,
             server: Arc::default(),
             agent: Mutex::new(None),
@@ -238,6 +248,7 @@ impl App {
             tray: OnceLock::new(),
             receiver: files::Receiver::default(),
             presence: Default::default(),
+            approvals,
         })
     }
 
@@ -396,6 +407,7 @@ impl App {
             }
             "ai_hosts" => self.ai_hosts(),
             "ai_call" => self.ai_call(&s("ip")?, &s("op")?, &a["body"]),
+            "approve_status" => self.approve_status(&s("ip")?, &s("id")?),
             _ => Err("unknown command".into()),
         }
     }
@@ -421,11 +433,20 @@ impl App {
         if !agent::AI_OPS.contains(&op) {
             return Err("unknown op".into());
         }
-        let body = if body.is_object() { body.clone() } else { json!({}) };
+        let mut body = if body.is_object() { body.clone() } else { json!({}) };
+        body["from"] = self.net.status().ok().and_then(|m| m.name).unwrap_or_default().into(); // shown on the phone
         match self.net.agent("POST", ip, &format!("/ai/{op}"), Some(body), Duration::from_secs(40))? {
-            (200, v) => Ok(v),
+            (200 | 202, v) => Ok(v), // 202 {pending}: waiting for the owner's phone (mcp.rs polls approve_status)
             (404, _) => Err("That device's Solinear is too old for AI control: update it.".into()),
             (code, v) => Err(v["error"].as_str().map_or(format!("error {code}"), String::from)),
+        }
+    }
+
+    /// Where a request waiting for approval stands, asked by the AI that made it (mcp.rs).
+    fn approve_status(self: &Arc<Self>, ip: &str, id: &str) -> R {
+        match self.net.agent("POST", ip, "/approve/status", Some(json!({"id": id})), Duration::from_secs(10))? {
+            (200, v) => Ok(v),
+            (_, v) => Err(v["error"].as_str().unwrap_or("failed").to_string()),
         }
     }
 
@@ -445,7 +466,7 @@ impl App {
         let hooks = HostHooks { app: self.clone(), name: me.name.clone().unwrap_or_default(), ai_noticed: Mutex::new(None) };
         let secret = uuid::Uuid::new_v4().simple().to_string();
         let bind = self.net.agent_bind(&ip);
-        let agent = Arc::new(Agent { owner: login.clone(), whois: self.net.clone(), hooks: Arc::new(hooks), secret: Some(secret.clone()) });
+        let agent = Arc::new(Agent { owner: login.clone(), whois: self.net.clone(), hooks: Arc::new(hooks), secret: Some(secret.clone()), approvals: self.approvals.clone() });
         // raises if the port is taken (another copy is hosting); the server isn't started then
         *slot = Some(agent::serve(&bind, agent).map_err(err)?);
         let mut cfg = self.cfg.lock().unwrap().clone(); // self-heal: rewrite config and login before each start
@@ -751,6 +772,48 @@ impl App {
             c.insert("ai_shell".into(), (control && shell).into());
         });
         self.settings()
+    }
+
+    // --- "Ask my phone first" (item 20): the host's own UI only ---
+    fn save_approvals(&self) {
+        let (ask, ap) = (self.approvals.ask(), self.approvals.approver());
+        self.save_cfg(|c| {
+            c.insert("approve_ask".into(), ask.into());
+            match ap {
+                Some(a) => c.insert("approver".into(), json!({"pubkey": a.pubkey, "device": a.device})),
+                None => c.remove("approver"),
+            };
+        });
+    }
+
+    pub fn approve_state(self: &Arc<Self>) -> R {
+        Ok(self.approvals.view(Instant::now()))
+    }
+
+    pub fn approve_set(self: &Arc<Self>, ask: bool) -> R {
+        self.approvals.set_ask(ask);
+        self.save_approvals();
+        self.approve_state()
+    }
+
+    /// The person at this PC accepts or refuses the phone that asked to become the approver.
+    pub fn approve_enrol(self: &Arc<Self>, accept: bool) -> R {
+        self.approvals.confirm_enrol(accept, Instant::now());
+        self.save_approvals();
+        self.approve_state()
+    }
+
+    pub fn approve_remove(self: &Arc<Self>) -> R {
+        self.approvals.remove_approver();
+        self.save_approvals();
+        self.approve_state()
+    }
+
+    /// Allow or deny a waiting request from this PC (no signature: the person is here).
+    pub fn approve_decide(self: &Arc<Self>, id: String, allow: bool) -> R {
+        let hooks = HostHooks { app: self.clone(), name: String::new(), ai_noticed: Mutex::new(Some(Instant::now())) };
+        self.approvals.answer(&id, allow, None, Instant::now(), Arc::new(hooks)).map_err(|(_, e)| e.to_string())?;
+        self.approve_state()
     }
 
     /// The Advanced page's picks: only the keys the user set (see quality::ADV_KEYS).
@@ -1139,6 +1202,11 @@ commands! {
     update_check();
     update_install();
     set_ai(control: bool, shell: bool);
+    approve_state();
+    approve_set(ask: bool);
+    approve_enrol(accept: bool);
+    approve_remove();
+    approve_decide(id: String, allow: bool);
     choose_inbox();
     allow(kind: String);
     send_files(ip: String, name: String, paths: Vec<String>);
