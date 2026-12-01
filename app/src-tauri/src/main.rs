@@ -8,6 +8,7 @@ mod clipboard;
 mod commands;
 mod control;
 mod files;
+mod input;
 mod instance;
 mod keys;
 mod mcp;

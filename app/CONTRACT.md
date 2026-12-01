@@ -133,6 +133,16 @@ MCP tools added: `run` takes `hosts` (names or `"all"`) and fans out in parallel
 ok|failed|running|lost|skipped, exit_code, stdout, stderr, error|reason, job_id}]}`. The approval check for item 20 goes in
 `mcp.rs` `approve_command` (called before any command starts; a no-op now). Mac accessibility tree is not compiled or run yet.
 
+## Remote input (item 18)
+
+`POST /input {events: [...]}` on the host agent: owner only (same login check), not behind the AI switch. At most 256
+events, applied in order: `{"t":"move","dx","dy"}` (relative px, |v| <= 5000), `{"t":"button","b":"left|right|middle","down"}`,
+`{"t":"scroll","dy"}` (notches, + = up, |v| <= 100), `{"t":"key","vk","down"}` (Windows virtual key 8..254). Reply `200 {ok:true}`
+or `400 {error}`. Keys and buttons still held 2 s after the last request are released by the host (input.rs); an empty
+`events` list is a keepalive. Windows sends scan codes (+ extended flag); a Mac host maps VK to Mac keycodes (Win = Command,
+Win+Space = Ctrl+Space) and posts CoreGraphics events (control.rs, uncompiled until a Mac builds it; AI `act` uses it too).
+`/info` says `"input": 1`.
+
 ## Clipboard and files
 
 Every host agent also answers its owner's other devices on `POST /clip/get` (`{text}`), `/clip/set` (`{text}`) and
