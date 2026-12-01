@@ -60,3 +60,7 @@
 23. **"Someone just connected" popup on the host.** When a stream starts, the host shows a notification: "Pixel 8 (you@example.com) is now streaming this PC", with **End** and (later, for guests) **Block**. Also when an AI session starts (the AI toast exists already) and when a file arrives. Windows: system toast from the app; Mac: notification centre. A small "connected" badge in the tray while a stream is live. Setting to turn the popup off (on by default).
     - Who connected: the agent sees the device's tailnet name and login when it pairs/starts the stream (WhoIs); Apollo/Sunshine log the client name on connect.
     - Later, the same line on the Waker screen (Fable idea: "REN-PC: phone connected 12 min").
+
+## Later
+
+24. **Pad presets.** Save, name and switch between several layouts for the game pad and the macro pad (e.g. "Minecraft", "Valorant", "Media keys"), in the stream and on the controller screen. Export/import a preset as a file to share it.
