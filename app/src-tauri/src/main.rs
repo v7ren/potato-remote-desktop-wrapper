@@ -15,6 +15,8 @@ mod moonlight;
 mod net;
 mod overlay;
 mod perms;
+mod presence;
+mod privacy;
 mod quality;
 mod screens;
 mod store;
@@ -59,6 +61,7 @@ fn main() {
     let setup = app.clone();
     let background = std::env::args().any(|a| a == "--background"); // started at login: straight to the tray
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .manage(app)
         .setup(move |a| {
             let _ = setup.handle.set(a.handle().clone());
