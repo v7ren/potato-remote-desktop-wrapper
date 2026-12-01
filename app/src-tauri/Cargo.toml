@@ -17,6 +17,7 @@ uuid = { version = "1", features = ["v4"] }
 rand = "0.8"
 png = "0.18" # already in the build (Tauri's icons): screenshots for AI control
 base64 = "0.21"
+ed25519-dalek = "2" # update signatures (updater.rs); already cached by other crates
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

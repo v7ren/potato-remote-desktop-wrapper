@@ -56,7 +56,18 @@
       </nav>
     </div>
     <div class="acct-wrap">
-      <button class="btn update" id="updateBtn" hidden></button>
+      <div class="strip" id="strip" hidden>
+        <div class="strip-row">
+          <div class="grow">
+            <div class="strip-title" id="sTitle"></div>
+            <div class="mono tiny"><span id="sSub"></span> <button class="link" id="sNew" hidden>What's new</button></div>
+          </div>
+          <button class="btn" id="sBtn"></button>
+          <button class="strip-x" id="sX" aria-label="Dismiss">&#x2715;</button>
+        </div>
+        <div class="strip-bar" id="sBar" hidden><i id="sFill"></i></div>
+        <p class="small muted strip-notes" id="sNotes" hidden></p>
+      </div>
       <div class="card acct">
         <div class="acct-top">
           <div class="avatar mono" id="avatar">··</div>
