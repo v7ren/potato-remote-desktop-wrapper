@@ -477,12 +477,51 @@ const PERM_ALL: u64 = 119_480_064;
 /// The body for /api/clients/update, or None if the client already has everything. The endpoint overwrites
 /// every field (omitted do/undo become empty, omitted perm becomes 0), so send the whole object back.
 pub fn full_perm_body(client: &Value) -> Option<Value> {
-    if client["perm"].as_u64() == Some(PERM_ALL) {
+    perm_body(client, PERM_ALL)
+}
+
+/// Same, for any permission bits.
+pub fn perm_body(client: &Value, want: u64) -> Option<Value> {
+    if client["perm"].as_u64() == Some(want) {
         return None;
     }
     let mut c = client.clone();
-    c["perm"] = PERM_ALL.into();
+    c["perm"] = want.into();
     Some(c)
+}
+
+/// What a paired device may do: everything for the owner's own devices, a guest's picks for a guest's, and None
+/// (unpair it) for a guest who was removed or expired.
+pub fn want_perm(name: &str, guests: &[crate::guests::Guest], now: u64) -> Option<u64> {
+    match crate::guests::client_login(name) {
+        None => Some(PERM_ALL),
+        Some(login) => crate::guests::live(guests, &login, now).map(|g| crate::guests::perm_bits(&g.perms)),
+    }
+}
+
+/// The header that logs us in to the server's web API: Apollo's session cookie, Sunshine's Basic auth.
+fn auth(cfg: &Cfg) -> Result<(&'static str, String), ureq::Error> {
+    if MAC { Ok(("Authorization", basic(cfg))) } else { Ok(("Cookie", login(cfg)?)) }
+}
+
+/// End guests' streams (`only`: one login, else every guest). `unpair`: also forget their certificates (Remove);
+/// without it a Windows host only disconnects them (End), a Mac (Sunshine) has to unpair. Best effort.
+pub fn end_guests(cfg: &Cfg, only: Option<&str>, unpair: bool) {
+    let go = || -> Result<(), ureq::Error> {
+        let (h, v) = auth(cfg)?;
+        let mut r = web().get(url("/api/clients/list")).header(h, &v).call()?;
+        let list = r.body_mut().read_json::<Value>()?;
+        for c in list["named_certs"].as_array().into_iter().flatten() {
+            let Some(login) = c["name"].as_str().and_then(crate::guests::client_login) else { continue };
+            if only.is_some_and(|o| !o.eq_ignore_ascii_case(&login)) {
+                continue;
+            }
+            let op = if unpair || MAC { "unpair" } else { "disconnect" };
+            web().post(url(&format!("/api/clients/{op}"))).header(h, &v).send_json(json!({"uuid": c["uuid"]}))?;
+        }
+        Ok(())
+    };
+    let _ = go();
 }
 
 /// Apply the current key map to the running server without a restart (our patched Apollo's /api/input-remap).
@@ -519,7 +558,8 @@ pub fn stale_duplicates(clients: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// Give every paired device full permissions and drop stale duplicate pairings (Apollo only). Best effort:
+/// Give every paired device its permissions (the owner's: all; a guest's: only what they were allowed) and drop
+/// stale duplicate pairings and gone guests' (Apollo only). Best effort:
 /// the server may be mid-restart.
 pub fn grant_all_perms(cfg: &Cfg) {
     if MAC {
@@ -530,11 +570,17 @@ pub fn grant_all_perms(cfg: &Cfg) {
         let mut r = web().get(url("/api/clients/list")).header("Cookie", &cookie).call()?;
         let list = r.body_mut().read_json::<Value>()?;
         let clients = list["named_certs"].as_array().cloned().unwrap_or_default();
-        let stale = stale_duplicates(&clients);
+        let (guests, now) = (crate::guests::list(cfg), crate::guests::now());
+        let mut stale = stale_duplicates(&clients);
+        // a guest who is gone (removed, expired) has no business with a certificate
+        stale.extend(clients.iter().filter(|c| want_perm(c["name"].as_str().unwrap_or(""), &guests, now).is_none())
+            .filter_map(|c| c["uuid"].as_str().map(String::from)));
         for uuid in &stale {
             web().post(url("/api/clients/unpair")).header("Cookie", &cookie).send_json(json!({"uuid": uuid}))?;
         }
-        for body in clients.iter().filter(|c| !stale.iter().any(|u| c["uuid"] == u.as_str())).filter_map(full_perm_body) {
+        let bodies = clients.iter().filter(|c| !stale.iter().any(|u| c["uuid"] == u.as_str()))
+            .filter_map(|c| perm_body(c, want_perm(c["name"].as_str().unwrap_or(""), &guests, now)?));
+        for body in bodies {
             web().post(url("/api/clients/update")).header("Cookie", &cookie).send_json(body)?;
         }
         Ok(())
@@ -570,6 +616,23 @@ mod tests {
 
     fn state(home: &Path) -> Value {
         serde_json::from_str(&std::fs::read_to_string(home.join("state.json")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn owner_devices_get_everything_and_guests_only_their_picks() {
+        use crate::guests::{Guest, Perms};
+        let g = |login: &str, input: bool, exp: Option<u64>| Guest { login: login.into(), name: login.into(), perms: Perms { input, clipboard: false, files: false }, expires: exp, ask: true };
+        let list = [g("a@y.com", false, None), g("b@y.com", true, Some(100)), g("c@y.com", true, None)];
+        assert_eq!(want_perm("Ren's phone", &list, 0), Some(PERM_ALL));
+        assert_eq!(want_perm("guest:a@y.com / Pixel", &list, 0), Some(0x0700_0000)); // view, no input
+        assert_eq!(want_perm("guest:c@y.com / Pixel", &list, 0), Some(0x0700_1F00));
+        assert_eq!(want_perm("guest:b@y.com / Pixel", &list, 99), Some(0x0700_1F00));
+        assert_eq!(want_perm("guest:b@y.com / Pixel", &list, 100), None); // expired: unpaired
+        assert_eq!(want_perm("guest:zed@y.com / Pixel", &list, 0), None); // removed
+        // the owner's full-permission pass never touches what a guest was given
+        let c = json!({"name": "guest:a@y.com / Pixel", "uuid": "u", "perm": 0x0700_0000u64});
+        assert!(perm_body(&c, want_perm("guest:a@y.com / Pixel", &list, 0).unwrap()).is_none());
+        assert_eq!(perm_body(&json!({"uuid": "u", "perm": 1}), 0x0700_0000).unwrap()["perm"], 0x0700_0000u64);
     }
 
     #[test]

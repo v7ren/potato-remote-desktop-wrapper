@@ -82,6 +82,7 @@
   </aside>
 
   <main class="dot-bg">
+    <div id="guestBar" class="banner guest" hidden><span class="led red pulse"></span><span id="guestBarText"></span><button class="mono" id="guestEnd">END</button></div>
     <div id="banner" class="banner" role="alert" hidden><span class="led red"></span><span id="bannerText"></span><button class="mono" id="bannerX">DISMISS ✕</button></div>
 
     <section class="page" id="page-devices">
@@ -112,6 +113,22 @@
           <div><h2 id="l_login">Start Solinear at login</h2><p class="muted small">Runs in the tray so your devices can reach this computer after a restart. Closing the window keeps it there; Quit is in the tray menu.</p></div>
           <button class="switch" id="loginSwitch" role="switch" aria-checked="false" aria-labelledby="l_login"></button>
         </div>
+      </div>
+      <div class="card pad" id="guestsCard">
+        <div class="row">
+          <div><h2>Guests</h2><p class="muted small">Let a friend on another Tailscale account stream this computer. You decide what they can do. They can never run commands, use AI, restart or lock it, or change its settings.</p></div>
+          <button class="btn-line" id="guestAdd">Add guest</button>
+        </div>
+        <div id="guestList"></div>
+        <p class="mono tiny" id="guestMacNote" hidden>A Mac can't limit a guest: every guest here has full control while they stream.</p>
+        <details class="howto"><summary class="mono tiny">HOW TO SHARE THIS COMPUTER</summary>
+          <ol class="small muted">
+            <li>Open Tailscale's machines page (button below) and sign in as you.</li>
+            <li>Find this computer in the list, open its menu and choose Share. Send the link to your friend.</li>
+            <li>They accept it with their own Tailscale account. Then add their login (usually their email) here.</li>
+          </ol>
+          <button class="btn-line" id="tsShare">Open Tailscale's machines page</button>
+        </details>
       </div>
       <div class="card pad" id="macPerms" hidden>
         <div class="row tight"><span class="mono label"><svg class="sm"><use href="#i-cmd"/></svg>macOS PERMISSIONS</span><span class="mono tag">MAC ONLY</span></div>

@@ -10,6 +10,7 @@
     { name: "Studio Mac", ip: "100.64.0.3", os: "mac", online: false, wakeable: true, direct: false, ms: null, screens: [{ id: "1", name: "Built-in", w: 3024, h: 1964, primary: true }] },
   ];
   const q = new URLSearchParams(location.search);
+  const guestMock = { mac: q.has("mac"), guests: [], pending: q.has("ask") ? [{ id: 1, login: "friend@example.com", device: "Pixel 8" }] : [], streaming: null };
   let mockT = 0;
   let adv = q.has("adv") ? { adv_fps: 60, adv_bitrate: 40, adv_codec: "HEVC" } : {};
   if (q.has("signedin")) st.signed_in = true;
@@ -28,7 +29,13 @@
     switch_account: async () => { st.signed_in = false; setTimeout(() => { st.signed_in = true; st.account = "other@example.com"; emit("state-changed"); }, 2500); return { url: "https://login.tailscale.com/a/mock2" }; },
     set_hosting: ({ enabled }) => { st.is_host = enabled; return { ...st }; },
     set_autostart: ({ enabled }) => { st.start_at_login = enabled; return { ...st }; },
-    hosts: () => hosts,
+    hosts: () => (q.has("shared") ? [...hosts, { name: "Friend-PC", ip: "100.64.0.9", os: "windows", online: true, direct: false, ms: 60, shared: true, owner: "friend@example.com", path: "Relayed · 60 ms", screens: [] }] : hosts),
+    guests: () => guestMock,
+    guest_add: ({ login, name, input, clipboard, files, expires_in, ask }) => { guestMock.guests.push({ login, name: name || login, ask, expires: expires_in ? Date.now() / 1000 + expires_in : null, perms: { view: true, input, clipboard, files }, admitted: false, streaming: false }); return guestMock; },
+    guest_remove: ({ login }) => { guestMock.guests = guestMock.guests.filter(g => g.login !== login); return guestMock; },
+    guest_answer: () => { guestMock.pending = []; return guestMock; },
+    guest_end: () => { guestMock.streaming = null; return guestMock; },
+    open_link: () => ({ ok: true }),
     host_action: () => ({ status: true }),
     settings: () => settings,
     save_settings: (s) => (settings = s),

@@ -100,6 +100,8 @@ struct Request {
     blackout: bool,
     lock: bool,
     client: String,
+    /// the guest's login when a guest asked
+    guest: Option<String>,
     at: Instant,
 }
 
@@ -108,6 +110,8 @@ struct State {
     request: Option<Request>,
     /// the device streaming now; None = nobody
     client: Option<String>,
+    /// its guest login, if a guest is streaming
+    guest: Option<String>,
     /// lock the PC when this stream ends
     lock: bool,
 }
@@ -169,7 +173,18 @@ fn wakers(net: &dyn Net) -> Vec<String> {
 impl Presence {
     /// The client's wishes for the stream about to start (agent `/session`).
     pub fn request(&self, blackout: bool, lock: bool, client: &str) {
-        self.state.lock().unwrap().request = Some(Request { blackout, lock, client: clean(client, 48), at: Instant::now() });
+        self.state.lock().unwrap().request = Some(Request { blackout, lock, client: clean(client, 48), guest: None, at: Instant::now() });
+    }
+
+    /// A guest's request for the stream about to start: never any privacy picks of their own.
+    pub fn request_guest(&self, client: &str, login: &str) {
+        self.state.lock().unwrap().request = Some(Request { blackout: false, lock: false, client: clean(client, 48), guest: Some(login.into()), at: Instant::now() });
+    }
+
+    /// (login, device) of the guest streaming now.
+    pub fn guest(&self) -> Option<(String, String)> {
+        let s = self.state.lock().unwrap();
+        Some((s.guest.clone()?, s.client.clone().unwrap_or_default()))
     }
 
     pub fn streaming(&self) -> Option<String> {
@@ -228,17 +243,22 @@ pub fn bye(app: &App, action: &str) {
 }
 
 fn started(app: &App, login: &str, host: &str) {
-    let (client, black) = {
+    let (client, guest, black) = {
         let mut s = app.presence.state.lock().unwrap();
         let r = s.request.take().filter(|r| r.at.elapsed() < REQUEST_TTL);
         let client = r.as_ref().map(|r| r.client.clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| "A device".into());
         s.client = Some(client.clone());
+        s.guest = r.as_ref().and_then(|r| r.guest.clone());
+        let guest = s.guest.clone();
         s.lock = effective(app.cfg_bool("privacy_lock", false), r.as_ref().is_some_and(|r| r.lock));
-        (client, effective(app.cfg_bool("privacy_blackout", false), r.is_some_and(|r| r.blackout)))
+        (client, guest, effective(app.cfg_bool("privacy_blackout", false), r.is_some_and(|r| r.blackout)))
     };
-    let text = connect_text(&client, login, MAC);
+    let text = connect_text(&client, &guest.as_ref().map_or(login.to_string(), |g| format!("guest {g}")), MAC);
     popup(app, &text);
     app.toast(&text);
+    if let Some(g) = &guest {
+        app.emit("guest-stream", serde_json::json!({"login": g, "client": client})); // the End button
+    }
     set_tray(app, Some(&client));
     if black {
         if let Some(h) = app.handle.get() {
@@ -252,6 +272,7 @@ fn ended(app: &App, host: &str, lock: bool) {
     if let Some(h) = app.handle.get() {
         crate::privacy::blackout(h, false);
     }
+    app.guest_stream_ended(); // guests ask again next time
     set_tray(app, None);
     if lock {
         crate::apollo::run_action("lock");
@@ -277,12 +298,14 @@ pub fn watch(app: &Arc<App>, login: String, host: String) {
                     let lock = {
                         let mut s = app.presence.state.lock().unwrap();
                         s.client = None;
+                        s.guest = None;
                         std::mem::take(&mut s.lock)
                     };
                     ended(&app, &host, lock);
                 }
                 Edge::None => {}
             }
+            app.guests_tick(); // expired guests go
             if Instant::now() >= next_beat {
                 next_beat = Instant::now() + HEARTBEAT;
                 beat(&app, host.clone());
@@ -290,7 +313,11 @@ pub fn watch(app: &Arc<App>, login: String, host: String) {
             std::thread::sleep(Duration::from_secs(2));
         }
         if app.presence.generation.load(Ordering::SeqCst) == me && app.presence.streaming().is_some() {
-            app.presence.state.lock().unwrap().client = None;
+            {
+                let mut s = app.presence.state.lock().unwrap();
+                s.client = None;
+                s.guest = None;
+            }
             ended(&app, &host, false); // hosting turned off mid-stream: the black screens must not stay
         }
     });

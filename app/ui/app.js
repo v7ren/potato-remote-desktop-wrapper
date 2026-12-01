@@ -164,7 +164,10 @@ async function loadHosts(force) {
       h("p", {}, "Install Solinear on your other PC, sign in with the same account and turn on hosting under This PC.")));
     return;
   }
-  for (const host of list) box.append(hostCard(host));
+  for (const host of list.filter(x => !x.shared)) box.append(hostCard(host));
+  const shared = list.filter(x => x.shared);
+  if (shared.length) box.append(h("h2.shared-h.mono", {}, "SHARED WITH YOU"));
+  for (const host of shared) box.append(hostCard(host));
 }
 $("scanBtn").onclick = async (e) => {
   const b = e.currentTarget; b.disabled = true;
@@ -217,7 +220,8 @@ function hostCard(host) {
 
   const restarting = restarts.has(host.ip);
   const badge = restarting ? "Restarting…" : host.online ? (host.path || `${host.direct ? "Direct" : "Relayed"}${host.ms != null ? ` · ${host.ms} ms` : ""}`) : host.wakeable ? "Asleep" : "Offline";
-  const pick = screens.length > 1
+  const pick = host.shared ? h("span.single", {}, `Shared by ${host.owner || "someone"}`)
+    : screens.length > 1
     ? h("div.seg.sm", { role: "group", "aria-label": "Screen" }, screens.map((s, i) => {
         const b = h("button", { "aria-pressed": String(s.id === ui.screen), title: `${s.w}×${s.h}${s.primary ? " · main" : ""}` }, `Screen ${i + 1}`);
         b.onclick = () => { ui.screen = s.id; for (const x of b.parentNode.children) x.setAttribute("aria-pressed", String(x === b)); };
@@ -242,7 +246,7 @@ function hostCard(host) {
   };
   ui.repaint = () => paint();
   const btn = h("button.btn" + (streaming ? ".stop" : ""), {});
-  const menu = host.online && !restarting ? hostMenu(host) : null;
+  const menu = host.online && !restarting && !host.shared ? hostMenu(host) : null;  // a PC shared with you has no power menu
   const wake = !host.online && host.wakeable;  // asleep, and a Solinear Waker is home to wake it
   const paint = () => {
     btn.disabled = !streaming && ((!host.online && !wake) || !!ui.busy || restarting);
@@ -279,6 +283,7 @@ function hostCard(host) {
       h("div.grow", {},
         h("div.nm", {}, h("span.led" + (streaming ? ".red.pulse" : host.online ? ".on" : ""), { title: streaming ? "Streaming" : host.online ? "Online" : "Offline" }), h("b", { title: host.name }, host.name),
           streaming && h("span.tag.live", {}, live.stage ? "CONNECTING" : "STREAMING"),
+          host.shared && h("span.tag", { title: `Shared with you by ${host.owner || "its owner"}. You can stream it; the owner decides the rest.` }, "SHARED"),
           host.this_device && h("span.tag", { title: "The PC you're using now. Streaming it shows a screen inside a screen: handy only for testing." }, "THIS DEVICE")),
         h("span.badge", {}, badge),
         !restarting && host.online && behind(host) && h("span.badge.behind", { title: `Runs an older Solinear than build ${latestBuild()}` }, host.build ? `build ${host.build}` : "old build")),
@@ -377,6 +382,92 @@ listen("play-stage", (e) => {
   const ui = hostUi.get(e.payload.ip);
   if (ui) { ui.stage = e.payload.text; ui.repaint?.(); }
 });
+// ---------- guests (This PC): people on other Tailscale accounts ----------
+let guestState = { guests: [], pending: [], streaming: null, mac: false };
+const asked = new Set();   // request ids already shown as a dialog
+const EXPIRY = [["1 hour", 3600], ["1 day", 86400], ["1 week", 604800], ["No limit", null]];
+const left = (t) => { const s = t - Date.now() / 1000; return s <= 0 ? "expired" : s < 5400 ? `${Math.ceil(s / 60)} min left` : s < 172800 ? `${Math.ceil(s / 3600)} h left` : `${Math.ceil(s / 86400)} days left`; };
+function paintGuests() {
+  const g = guestState, box = $("guestList");
+  box.replaceChildren(...g.guests.map((x) => {
+    const chips = [["VIEW", true], ["INPUT", x.perms.input], ["CLIPBOARD", x.perms.clipboard], ["FILES", x.perms.files]].filter(c => c[1]).map(c => h("span.tag", {}, c[0]));
+    return h("div.guest-row", {},
+      h("div.grow", {}, h("div.nm", {}, h("b", {}, x.name), x.name !== x.login && h("span.muted.small", {}, "  " + x.login)),
+        h("div.chips", {}, chips, h("span.mono.tiny.muted", {}, x.expires ? left(x.expires) : "no time limit"), !x.ask && h("span.mono.tiny.muted", {}, "· no asking"))),
+      x.streaming && h("span.tag.live", {}, "STREAMING"),
+      Object.assign(h("button.btn-line", { "aria-label": `Remove ${x.login}` }, "Remove"), { onclick: () => removeGuest(x) }));
+  }));
+  $("guestMacNote").hidden = !g.mac;
+  $("guestBar").hidden = !g.streaming;
+  if (g.streaming) $("guestBarText").textContent = `${g.streaming.client || "A device"} (${g.streaming.login}, guest) is streaming this ${S?.mac ? "Mac" : "PC"}`;
+  for (const p of g.pending) if (!asked.has(p.id)) { asked.add(p.id); askDialog(p); }
+}
+async function loadGuests() {
+  try { guestState = await invoke("guests"); paintGuests(); } catch (e) { /* not hosting: nothing to show */ }
+}
+function askDialog(p) {
+  const kind = S?.mac ? "Mac" : "PC";
+  const close = () => { back.remove(); clearTimeout(timer); };
+  const answer = async (allow) => { close(); try { guestState = await invoke("guest_answer", { id: p.id, allow }); paintGuests(); } catch (e) { toast("Couldn't answer: " + e); } };
+  const back = h("div.modal", { "data-ask": p.id }, h("div.dlg", { role: "alertdialog", "aria-label": `${p.login} wants to stream this ${kind}` },
+    h("p", {}, h("b", {}, p.login), ` wants to stream this ${kind}`),
+    h("p.muted.tiny", {}, `From ${p.device || "a device"}. No answer in a minute counts as Deny.`),
+    h("div.row", {}, Object.assign(h("button.btn-line", {}, "Deny"), { onclick: () => answer(false) }), Object.assign(h("button.btn", {}, "ALLOW"), { onclick: () => answer(true) }))));
+  const timer = setTimeout(close, 60000);
+  document.body.append(back);
+}
+function removeGuest(x) {
+  const close = () => back.remove();
+  const back = h("div.modal", {}, h("div.dlg", { role: "alertdialog", "aria-label": `Remove ${x.login}` },
+    h("p", {}, `Remove ${x.login}?`),
+    h("p.muted.tiny", {}, "Their stream ends now and they can't connect again until you add them back."),
+    h("div.row", {}, Object.assign(h("button.btn-line", {}, "Cancel"), { onclick: close }),
+      Object.assign(h("button.btn", {}, "REMOVE"), { onclick: async () => { close(); try { guestState = await invoke("guest_remove", { login: x.login }); paintGuests(); } catch (e) { toast("Couldn't remove: " + e); } } }))));
+  back.onclick = (e) => e.target === back && close();
+  document.body.append(back);
+}
+$("guestAdd").onclick = () => {
+  const mac = guestState.mac;
+  const login = h("input", { type: "text", placeholder: "friend@example.com", "aria-label": "Guest's Tailscale login", autocomplete: "off" });
+  const name = h("input", { type: "text", placeholder: "Name (optional)", "aria-label": "Name" });
+  const box = (label, on) => { const i = h("input", { type: "checkbox" }); i.checked = on; i.disabled = mac; return [i, h("label.opt", {}, i, label)]; };
+  const [input, inputL] = box("Mouse, keyboard and game controller", true), [clip, clipL] = box("Clipboard", false), [files, filesL] = box("Send and receive files", false);
+  const ask = h("input", { type: "checkbox" }); ask.checked = true;
+  let expiry = 86400;
+  const seg = h("div.seg.sm", { role: "group", "aria-label": "Access lasts" }, EXPIRY.map(([label, secs]) => {
+    const b = h("button", { "aria-pressed": String(secs === expiry) }, label);
+    b.onclick = () => { expiry = secs; for (const x of seg.children) x.setAttribute("aria-pressed", String(x === b)); };
+    return b;
+  }));
+  const err = h("p.muted.tiny", { role: "alert" }, "");
+  const close = () => back.remove();
+  const go = Object.assign(h("button.btn", {}, "ADD"), { onclick: async () => {
+    try {
+      guestState = await invoke("guest_add", { login: login.value, name: name.value, input: input.checked, clipboard: clip.checked, files: files.checked, expires_in: expiry, ask: ask.checked });
+      close(); paintGuests();
+    } catch (e) { err.textContent = String(e); }
+  } });
+  const back = h("div.modal", {}, h("div.dlg", { role: "dialog", "aria-label": "Add guest" },
+    h("p", {}, h("b", {}, "Add guest")),
+    login, name,
+    h("p.muted.tiny", {}, "They can always watch and control the screen" + (mac ? ". On a Mac they get full control." : ". Also allow:")),
+    inputL, clipL, filesL,
+    h("p.muted.tiny", {}, "Access lasts"), seg,
+    h("label.opt", {}, ask, "Ask me each time they connect"),
+    err,
+    h("div.row", {}, Object.assign(h("button.btn-line", {}, "Cancel"), { onclick: close }), go)));
+  back.onclick = (e) => e.target === back && close();
+  document.body.append(back);
+  login.focus();
+};
+$("guestEnd").onclick = async () => { try { guestState = await invoke("guest_end"); paintGuests(); } catch (e) { toast("Couldn't end it: " + e); } };
+$("tsShare").onclick = () => invoke("open_link", { url: "https://login.tailscale.com/admin/machines" }).catch(() => {});
+listen("guest-request", () => loadGuests());
+listen("guests-changed", () => loadGuests());
+listen("guest-stream", () => loadGuests());
+setInterval(() => { if (S?.is_host) loadGuests(); }, 5000);   // time left, and a request that arrived while the window was away
+loadGuests();
+
 // ---------- updates (builds from GitHub): the strip at the bottom of the sidebar ----------
 // state: ready (Build N is ready) | dl (downloading, installing) | err (failed, Retry)
 const upd = { current: null, build: null, notes: "", state: "ready", err: "", p: null, dismissed: null };
