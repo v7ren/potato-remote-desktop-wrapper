@@ -62,7 +62,7 @@ pub fn adv_flags(flags: &mut Vec<String>, cfg: &serde_json::Map<String, serde_js
         }
     }
     if let Some(a) = cfg.get("adv_audio").and_then(|v| v.as_str()).filter(|a| ["stereo", "5.1", "7.1"].contains(a)) {
-        flags.extend(["--audio-config".to_string(), a.to_string()]);
+        flags.extend(["--audio-config".to_string(), if a == "stereo" { a.to_string() } else { format!("{a}-surround") }]);
     }
     for (key, on, off) in [("adv_audio_host", "--audio-on-host", "--no-audio-on-host"), ("adv_pacing", "--frame-pacing", "--no-frame-pacing"), ("adv_vsync", "--vsync", "--no-vsync")] {
         if let Some(v) = b(key) {
@@ -149,7 +149,7 @@ mod tests {
             serde_json::from_str(r#"{"adv_codec":"AV1","adv_audio":"5.1","adv_vsync":false,"adv_bitrate":40}"#).unwrap();
         adv_flags(&mut f, &cfg);
         assert_eq!(after(&f, "--video-codec"), "AV1");
-        assert_eq!(after(&f, "--audio-config"), "5.1");
+        assert_eq!(after(&f, "--audio-config"), "5.1-surround"); // moonlight-qt's choice name
         assert!(f.contains(&"--no-vsync".into()));
         assert_eq!(adv_bitrate(&cfg, true), Some(40_000));
         assert_eq!(adv_bitrate(&cfg, false), Some(RELAY_CAP));
