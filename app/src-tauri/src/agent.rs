@@ -1,9 +1,11 @@
 //! Host agent: the pairing/control HTTP endpoint. Only devices signed in to the owner's account may pair,
 //! trigger host actions, or change keyboard/screen. Behind the network helper it listens on loopback only and
 //! learns the caller's login from the helper's headers, trusted only with the per-run secret.
+use crate::approve::Approvals;
 use serde_json::{json, Value};
 use std::io::Read;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// The caller's Tailscale login, by its IP. None = unknown peer.
 pub trait Whois: Send + Sync {
@@ -41,6 +43,8 @@ pub trait Hooks: Send + Sync {
     fn input(&self, _body: &Value) -> (u16, Value) {
         err(404, "not found")
     }
+    /// An AI request is waiting for an answer ("Ask my phone first"): tell the person at this PC.
+    fn asked(&self, _summary: &str) {}
 
     /// Clipboard and files between the owner's devices: `op` is "clip/get", "clip/set" or "file/put".
     fn share(&self, _op: &str, _body: &Value) -> (u16, Value) {
@@ -70,25 +74,53 @@ pub struct Agent {
     pub hooks: Arc<dyn Hooks>,
     /// Set when the helper fronts us: then only a request carrying this secret has a known caller.
     pub secret: Option<String>,
+    /// "Ask my phone first": requests waiting for an answer, the switch, the approver (approve.rs).
+    pub approvals: Arc<Approvals>,
 }
+
+const APPROVE: [&str; 3] = ["enroll", "answer", "status"];
 
 fn err(code: u16, msg: &str) -> (u16, Value) {
     (code, json!({ "error": msg }))
 }
 
 impl Agent {
+    fn approve(&self, op: &str, body: &Value) -> (u16, Value) {
+        let s = |k: &str| body[k].as_str().unwrap_or("");
+        let now = Instant::now();
+        match op {
+            "enroll" => match self.approvals.enrol(s("pubkey"), s("device"), now) {
+                Ok(v) => (200, v),
+                Err(e) => err(400, e),
+            },
+            "status" => self.approvals.status(s("id"), now),
+            _ => match self.approvals.answer(s("id"), body["allow"].as_bool().unwrap_or(false), Some(s("sig")), now, self.hooks.clone()) {
+                Ok(()) => (200, json!({"status": true})),
+                Err((c, e)) => err(c, e),
+            },
+        }
+    }
+
     /// `login`: the caller's tailnet login, None if unknown.
     pub fn handle(&self, method: &str, path: &str, peer: &str, login: Option<&str>, body: &[u8]) -> (u16, Value) {
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
         if method == "GET" && path == "/info" {
             return (200, self.hooks.info());
         }
         let ai = path.strip_prefix("/ai/").filter(|op| AI_OPS.contains(op));
         let share = path.strip_prefix('/').filter(|op| SHARE.contains(op));
-        if method != "POST" || (ai.is_none() && share.is_none() && !["/pair", "/cancel", "/action", "/keys", "/screen", "/session", "/input"].contains(&path)) {
+        let wait = method == "GET" && path == "/approve/wait";
+        let approve = path.strip_prefix("/approve/").filter(|op| APPROVE.contains(op));
+        if !wait && (method != "POST" || (ai.is_none() && share.is_none() && approve.is_none() && !["/pair", "/cancel", "/action", "/keys", "/screen", "/session", "/input"].contains(&path))) {
             return err(404, "not found");
         }
         if self.owner.is_empty() || !login.is_some_and(|l| l.eq_ignore_ascii_case(&self.owner)) {
             return err(403, "This device is signed in to a different account.");
+        }
+        if wait {
+            // long poll for the enrolled phone: `?seen=id,id` leaves out requests it already shows
+            let seen: Vec<&str> = query.strip_prefix("seen=").map_or(vec![], |s| s.split(',').collect());
+            return (200, self.approvals.wait(&seen, Duration::from_secs(25))); // under the helper's 30 s
         }
         if path == "/cancel" {
             self.hooks.cancel(peer); // only ever the caller's own pending request
@@ -103,11 +135,22 @@ impl Agent {
         if let Some(op) = share {
             return self.hooks.share(op, &body);
         }
+        if let Some(op) = approve {
+            return self.approve(op, &body);
+        }
         if let Some(op) = ai {
             let (control, shell) = self.hooks.ai_allowed();
             if !control || (SHELL_OPS.contains(&op) && !shell) {
                 let what = if control { "AI agents may not run commands" } else { "AI control is off" };
                 return err(403, &format!("{what} on this computer. Turn it on in Solinear's settings there."));
+            }
+            match self.approvals.gate(op, &body, Instant::now()) {
+                Ok(None) => {}
+                Ok(Some((id, summary))) => {
+                    self.hooks.asked(&summary);
+                    return (202, json!({"pending": id}));
+                }
+                Err(()) => return err(429, "Waiting for approval: no clicks or typing until it is answered (or too many requests are waiting)."),
             }
             return self.hooks.ai(op, &body);
         }
@@ -217,6 +260,7 @@ mod tests {
         login: Mutex<Option<String>>,
         log: Mutex<Vec<String>>,
         ai: Mutex<(bool, bool)>,
+        bodies: Mutex<Vec<Value>>,
     }
 
     impl Whois for Fake {
@@ -256,7 +300,8 @@ mod tests {
         fn ai_allowed(&self) -> (bool, bool) {
             *self.ai.lock().unwrap()
         }
-        fn ai(&self, op: &str, _body: &Value) -> (u16, Value) {
+        fn ai(&self, op: &str, body: &Value) -> (u16, Value) {
+            self.bodies.lock().unwrap().push(body.clone());
             self.log.lock().unwrap().push(format!("ai:{op}"));
             (200, json!({"ok": true}))
         }
@@ -272,14 +317,16 @@ mod tests {
 
     struct T {
         fake: Arc<Fake>,
+        approvals: Arc<Approvals>,
         run: Running,
     }
 
     impl T {
         fn new() -> T {
-            let fake = Arc::new(Fake { login: Mutex::new(Some("owner@gmail.com".into())), log: Mutex::new(vec![]), ai: Mutex::new((false, false)) });
-            let agent = Arc::new(Agent { owner: "owner@gmail.com".into(), whois: fake.clone(), hooks: fake.clone(), secret: None });
-            T { fake, run: serve("127.0.0.1:0", agent).unwrap() }
+            let fake = Arc::new(Fake { login: Mutex::new(Some("owner@gmail.com".into())), log: Mutex::new(vec![]), ai: Mutex::new((false, false)), bodies: Mutex::default() });
+            let approvals = Arc::new(Approvals::default());
+            let agent = Arc::new(Agent { owner: "owner@gmail.com".into(), whois: fake.clone(), hooks: fake.clone(), secret: None, approvals: approvals.clone() });
+            T { fake, approvals, run: serve("127.0.0.1:0", agent).unwrap() }
         }
 
         fn post(&self, path: &str, body: Value) -> (u16, Value) {
@@ -325,6 +372,151 @@ mod tests {
         assert_eq!(t.post("/ai/act", json!({"actions": [{"kind": "type", "text": big}]})).0, 413);
     }
 
+    use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
+
+    fn hex_header() -> Vec<u8> {
+        vec![0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00]
+    }
+
+    fn key(seed: u8) -> (SigningKey, String) {
+        let sk = SigningKey::from_slice(&[seed; 32]).unwrap();
+        // X.509 SubjectPublicKeyInfo for P-256: the fixed header, then the uncompressed point (what Android's Keystore gives)
+        let mut der = hex_header();
+        der.extend_from_slice(sk.verifying_key().to_encoded_point(false).as_bytes());
+        (sk, B64.encode(der))
+    }
+
+    fn sign(sk: &SigningKey, msg: &str) -> String {
+        let s: Signature = sk.sign(msg.as_bytes());
+        B64.encode(s.to_der().as_bytes())
+    }
+
+    /// An agent with "Ask my phone first" on and the key `seed` enrolled (the host confirmed it).
+    fn gated(t: &T, seed: u8) -> SigningKey {
+        *t.fake.ai.lock().unwrap() = (true, true);
+        t.approvals.set_ask(true);
+        let (sk, pubkey) = key(seed);
+        assert_eq!(t.post("/approve/enroll", json!({"pubkey": pubkey, "device": "Pixel"})), (200, json!({"waiting": true})));
+        assert!(t.approvals.approver().is_none()); // asking is not enough: the person at the PC must confirm
+        assert!(t.approvals.confirm_enrol(true, Instant::now()));
+        assert_eq!(t.post("/approve/enroll", json!({"pubkey": pubkey})), (200, json!({"enrolled": true})));
+        sk
+    }
+
+    /// The one waiting request: (id, nonce).
+    fn waiting(t: &T) -> (String, String) {
+        let p = t.approvals.wait(&[], Duration::ZERO);
+        (p["pending"][0]["id"].as_str().unwrap().into(), p["pending"][0]["nonce"].as_str().unwrap().into())
+    }
+
+    fn done(t: &T, id: &str) -> Value {
+        for _ in 0..100 {
+            let (_, v) = t.post("/approve/status", json!({"id": id}));
+            if v["state"] != "running" && v["state"] != "pending" {
+                return v;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("never finished")
+    }
+
+    fn pending(v: (u16, Value)) -> String {
+        assert_eq!(v.0, 202);
+        v.1["pending"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn gate_off_runs_at_once() {
+        let t = T::new();
+        *t.fake.ai.lock().unwrap() = (true, true);
+        assert_eq!(t.post("/ai/run", json!({"command": "dir"})), (200, json!({"ok": true})));
+        assert_eq!(t.post("/ai/job/start", json!({"command": "dir"})).0, 200);
+    }
+
+    #[test]
+    fn phone_answer_runs_exactly_the_stored_command() {
+        let t = T::new();
+        let sk = gated(&t, 7);
+        let id = pending(t.post("/ai/run", json!({"command": "dir", "from": "REN-LAPTOP"})));
+        assert!(t.log().is_empty()); // not run yet
+        let (wid, nonce) = waiting(&t);
+        assert_eq!(wid, id);
+        // wrong nonce, another key, a Deny signature sent as Allow, junk: all refused, nothing runs
+        let evil = json!({"id": id, "allow": true, "command": "format c:"});
+        for sig in [sign(&sk, &format!("{id}|other|true")), sign(&key(9).0, &format!("{id}|{nonce}|true")), sign(&sk, &format!("{id}|{nonce}|false")), "junk".into()] {
+            let mut b = evil.clone();
+            b["sig"] = sig.into();
+            assert_eq!(t.post("/approve/answer", b).0, 403);
+        }
+        assert!(t.log().is_empty());
+        let mut b = evil.clone(); // good signature; the extra "command" is ignored
+        b["sig"] = sign(&sk, &format!("{id}|{nonce}|true")).into();
+        assert_eq!(t.post("/approve/answer", b.clone()).0, 200);
+        let d = done(&t, &id);
+        assert_eq!((d["state"].as_str(), d["status"].as_u64()), (Some("done"), Some(200)));
+        assert_eq!(t.log(), ["ai:run"]);
+        assert_eq!(t.fake.bodies.lock().unwrap()[0]["command"], "dir");
+        assert_eq!(t.post("/approve/answer", b).0, 404); // finished and collected: no replay
+    }
+
+    #[test]
+    fn deny_expiry_and_unknown_never_run() {
+        let t = T::new();
+        let sk = gated(&t, 7);
+        let id = pending(t.post("/ai/run", json!({"command": "dir"})));
+        let (_, nonce) = waiting(&t);
+        let sig = sign(&sk, &format!("{id}|{nonce}|false"));
+        assert_eq!(t.post("/approve/answer", json!({"id": id, "allow": false, "sig": sig})).0, 200);
+        assert_eq!(t.post("/approve/status", json!({"id": id})).1["state"], "denied");
+        assert_eq!(t.post("/approve/answer", json!({"id": id, "allow": false, "sig": sig})).0, 409);
+        assert_eq!(t.post("/approve/answer", json!({"id": "nope", "allow": true, "sig": sig})).0, 404);
+        // 61 s later, even a good signature is too late
+        let id2 = pending(t.post("/ai/job/start", json!({"command": "dir"})));
+        let nonce2 = t.approvals.wait(&[&id], Duration::ZERO)["pending"][0]["nonce"].as_str().unwrap().to_string();
+        let late = Instant::now() + Duration::from_secs(61);
+        let sig = sign(&sk, &format!("{id2}|{nonce2}|true"));
+        assert_eq!(t.approvals.answer(&id2, true, Some(&sig), late, t.fake.clone()).unwrap_err().0, 410);
+        assert!(t.log().is_empty());
+    }
+
+    #[test]
+    fn enrolling_needs_the_host_and_other_accounts_are_refused() {
+        let t = T::new();
+        t.approvals.set_ask(true);
+        *t.fake.ai.lock().unwrap() = (true, true);
+        let (sk, pubkey) = key(5);
+        assert_eq!(t.post("/approve/enroll", json!({"pubkey": "AAAA"})).0, 400);
+        t.post("/approve/enroll", json!({"pubkey": pubkey, "device": "Pixel"}));
+        assert!(!t.approvals.confirm_enrol(false, Instant::now())); // the person said no
+        assert!(t.approvals.approver().is_none());
+        // with no approver, nothing a phone signs counts; the PC's own Allow still works
+        let id = pending(t.post("/ai/run", json!({"command": "dir"})));
+        let (_, nonce) = waiting(&t);
+        let sig = sign(&sk, &format!("{id}|{nonce}|true"));
+        assert_eq!(t.post("/approve/answer", json!({"id": id, "allow": true, "sig": sig})).0, 403);
+        t.who(Some("stranger@gmail.com"));
+        assert_eq!(t.post("/approve/enroll", json!({"pubkey": pubkey})).0, 403);
+        assert_eq!(t.post("/approve/status", json!({"id": id})).0, 403);
+        t.who(Some("owner@gmail.com"));
+        t.approvals.answer(&id, true, None, Instant::now(), t.fake.clone()).unwrap();
+        assert_eq!(done(&t, &id)["state"], "done");
+    }
+
+    #[test]
+    fn a_session_starts_with_one_approval_and_job_polls_pass() {
+        let t = T::new();
+        let sk = gated(&t, 7);
+        let id = pending(t.post("/ai/screenshot", json!({})));
+        let (_, nonce) = waiting(&t);
+        let sig = sign(&sk, &format!("{id}|{nonce}|true"));
+        t.post("/approve/answer", json!({"id": id, "allow": true, "sig": sig}));
+        assert_eq!(done(&t, &id)["state"], "done");
+        assert_eq!(t.post("/ai/act", json!({"actions": []})).0, 200); // same session: no more asking
+        assert_eq!(t.post("/ai/job/poll", json!({"id": "x"})).0, 200);
+        assert_eq!(t.post("/ai/run", json!({"command": "dir"})).0, 202); // but every command asks
+    }
+
     #[test]
     fn input_owner_only_and_not_behind_the_ai_switch() {
         let t = T::new();
@@ -351,7 +543,7 @@ mod tests {
     fn second_agent_on_same_port_refused() {
         let t = T::new();
         let fake = t.fake.clone();
-        let agent = Arc::new(Agent { owner: "o".into(), whois: fake.clone(), hooks: fake, secret: None });
+        let agent = Arc::new(Agent { owner: "o".into(), whois: fake.clone(), hooks: fake, secret: None, approvals: Default::default() });
         assert!(serve(&format!("127.0.0.1:{}", t.run.port), agent).is_err());
     }
 
@@ -444,8 +636,8 @@ mod tests {
 
     #[test]
     fn behind_helper_only_the_secret_makes_a_caller_known() {
-        let fake = Arc::new(Fake { login: Mutex::new(Some("owner@gmail.com".into())), log: Mutex::new(vec![]), ai: Mutex::new((false, false)) });
-        let agent = Arc::new(Agent { owner: "owner@gmail.com".into(), whois: fake.clone(), hooks: fake.clone(), secret: Some("s3cret".into()) });
+        let fake = Arc::new(Fake { login: Mutex::new(Some("owner@gmail.com".into())), log: Mutex::new(vec![]), ai: Mutex::new((false, false)), bodies: Mutex::default() });
+        let agent = Arc::new(Agent { owner: "owner@gmail.com".into(), whois: fake.clone(), hooks: fake.clone(), secret: Some("s3cret".into()), approvals: Default::default() });
         let run = serve("127.0.0.1:0", agent).unwrap();
         let post = |hs: &[(&str, &str)]| {
             let a: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();

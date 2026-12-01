@@ -159,6 +159,9 @@
           <button class="switch" id="ai_control" role="switch" aria-checked="false" aria-labelledby="l_ai"></button></div>
         <div class="row line"><div><div id="l_sh">Also let them run commands</div><div class="small muted">Command prompt / Terminal commands. On Windows these run as administrator.</div></div>
           <button class="switch" id="ai_shell" role="switch" aria-checked="false" aria-labelledby="l_sh"></button></div>
+        <div class="row line"><div><div id="l_ap">Ask my phone first</div><div class="small muted" id="approverNote">Commands and new AI sessions wait for Allow / Deny. You can answer here too. Only changeable on this computer.</div></div>
+          <button class="switch" id="approve_ask" role="switch" aria-checked="false" aria-labelledby="l_ap"></button></div>
+        <div class="row" id="approverRow" hidden><div class="small muted" id="approverName"></div><button class="btn-line" id="approverRemove">Remove phone</button></div>
       </div>
       <div class="card pad">
         <div class="mono label sec">06 / FILES</div>
