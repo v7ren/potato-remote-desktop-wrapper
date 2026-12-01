@@ -1,0 +1,301 @@
+<title>Solinear Updates Plan</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: one reading column; phone mocks sit in a wrapping row. Single dark look on purpose: it is Solinear's own UI. */
+:root {
+  --bg: #050505; --surface: #0c0c0c; --well: #080808; --pressed: #1a1a1a;
+  --line: #2a2a2a; --border: #222; --text: #f2f2f2; --muted: #8a8a8a; --dim: #666; --red: #d71921;
+  --ok: #3fb950; --warn: #d29922;
+  --display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --body: "Inter", "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  color-scheme: dark;
+}
+body { background: var(--bg); color: var(--text); font: 15px/1.6 var(--body); }
+.wrap { max-width: 980px; margin: 0 auto; padding-block: 40px 80px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+h1, h2, h3 { font-family: var(--display); text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(28px, 5vw, 40px); letter-spacing: .02em; }
+h2 { font-size: 22px; margin-top: 56px; }
+h3 { font-size: 16px; }
+p { max-width: 68ch; margin: 0; }
+.kicker { font: 600 11px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--red); }
+.muted { color: var(--muted); }
+.stack { display: flex; flex-direction: column; gap: 12px; }
+.row { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; margin-top: 24px; }
+figure { margin: 0; display: flex; flex-direction: column; gap: 10px; width: 260px; max-width: 100%; }
+figcaption { font: 12px/1.5 var(--mono); color: var(--muted); }
+figcaption b { color: var(--text); font-weight: 600; }
+.pick { color: var(--red); }
+
+/* phone mock (mirrors DevicesActivity: 20dp padding, logo + SOLINEAR, ↻, rule, kicker, rows) */
+.phone { width: 260px; max-width: 100%; height: 520px; border: 1px solid var(--line); border-radius: 30px; background: var(--bg);
+  padding: 14px; display: flex; flex-direction: column; overflow: hidden; position: relative; }
+.status { display: flex; justify-content: space-between; font: 10px var(--mono); color: var(--dim); padding: 0 6px 10px; }
+.top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.logo { width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--red); flex: none; }
+.word { font: 700 15px var(--display); letter-spacing: .16em; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.word.squeezed { letter-spacing: .16em; }
+.icon { width: 30px; height: 30px; border: 1px solid var(--line); display: grid; place-items: center; flex: none; font-size: 15px; }
+.btn { background: var(--red); color: #fff; font: 600 11px var(--body); padding: 7px 10px; border-radius: 4px; white-space: nowrap; flex: none; border: 0; }
+.rule { height: 1px; background: var(--line); margin: 10px 0 12px; }
+.mk { font: 600 9px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+.sub { font: 10px var(--body); color: var(--muted); margin: 4px 0 10px; }
+.dev { display: flex; align-items: center; gap: 8px; background: var(--surface); border: 1px solid var(--border); padding: 11px 10px; margin-bottom: 6px; font-size: 12px; font-weight: 600; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--red); flex: none; }
+.dot.off { background: var(--dim); }
+.tag { font: 9px var(--mono); border: 1px solid var(--line); padding: 1px 5px; color: var(--muted); font-weight: 400; }
+.grow { flex: 1; min-width: 0; }
+.badge { font: 600 9px var(--mono); color: var(--bg); background: var(--warn); padding: 1px 5px; }
+.spacer { flex: 1; }
+.outline { border: 1px solid var(--line); text-align: center; font-size: 11px; padding: 8px; margin-top: 6px; color: var(--text); }
+
+/* the proposed update strip */
+.strip { border: 1px solid var(--line); background: var(--surface); padding: 10px; display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.strip .l1 { display: flex; align-items: center; gap: 8px; font-size: 11px; }
+.strip .l1 .grow b { display: block; font-size: 12px; }
+.strip .l1 .grow span { color: var(--muted); font-size: 10px; }
+.bar { height: 4px; background: var(--pressed); }
+.bar i { display: block; height: 100%; background: var(--red); width: 0; transition: width .3s; }
+.strip.err { border-color: var(--red); }
+.x { color: var(--dim); font-size: 13px; padding: 0 2px; }
+
+/* tab bar option */
+.tabs { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 1px solid var(--line); margin: 8px -14px -14px; }
+.tabs div { text-align: center; padding: 10px 0 14px; font: 9px var(--mono); color: var(--dim); position: relative; }
+.tabs div.on { color: var(--text); }
+.tabs .pip { position: absolute; top: 7px; left: 58%; width: 6px; height: 6px; border-radius: 50%; background: var(--red); }
+
+.states { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+.states button { font: 11px var(--mono); background: var(--surface); color: var(--muted); border: 1px solid var(--line); padding: 6px 10px; cursor: pointer; }
+.states button[aria-pressed="true"] { color: var(--text); border-color: var(--red); }
+.states button:focus-visible, .btn:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
+
+/* tables */
+.tw { overflow-x: auto; margin-top: 18px; border: 1px solid var(--line); }
+table { border-collapse: collapse; width: 100%; min-width: 640px; font-size: 13px; }
+th, td { text-align: left; vertical-align: top; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+th { font: 600 10px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); background: var(--surface); }
+tr:last-child td { border-bottom: 0; }
+.pill { font: 600 10px var(--mono); padding: 2px 6px; white-space: nowrap; }
+.pill.ok { color: var(--ok); border: 1px solid var(--ok); }
+.pill.part { color: var(--warn); border: 1px solid var(--warn); }
+.pill.no { color: var(--red); border: 1px solid var(--red); }
+ul.rules { margin: 14px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; max-width: 72ch; }
+code { font: 12px var(--mono); background: var(--surface); padding: 1px 5px; border: 1px solid var(--border); }
+ol.steps { padding-left: 20px; display: flex; flex-direction: column; gap: 6px; max-width: 72ch; margin: 14px 0 0; }
+.set { display: flex; align-items: center; gap: 8px; font-size: 11.5px; padding: 8px 2px; border-bottom: 1px solid var(--border); }
+.set .muted { font-size: 10.5px; }
+.slider { height: 3px; background: var(--pressed); margin: 2px 2px 8px; position: relative; }
+.slider i { display: block; height: 100%; background: var(--red); position: relative; }
+.slider i::after { content: ""; position: absolute; right: -5px; top: -4px; width: 11px; height: 11px; border-radius: 50%; background: var(--text); }
+.sw { width: 26px; height: 14px; border-radius: 7px; background: var(--pressed); border: 1px solid var(--line); position: relative; flex: none; }
+.sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
+.sw.on { background: var(--red); border-color: var(--red); }
+.sw.on::after { left: 14px; background: #fff; }
+@media (prefers-reduced-motion: reduce) { .bar i { transition: none; } }
+</style>
+
+<div class="wrap">
+  <div class="stack">
+    <span class="kicker">Proposal · updates</span>
+    <h1>Updates on every Solinear app</h1>
+    <p class="muted">Two parts: an updater for Windows, Mac and Android that works the same way everywhere, and a new spot for the update status on Android so it stops squeezing the SOLINEAR title.</p>
+  </div>
+
+  <h2>1. Android: where the update goes</h2>
+  <p class="muted" style="margin-top:8px">Today the Update button sits in the top row between the title and ↻. When it says <i>Downloading 42%</i> it takes the title's room.</p>
+
+  <div class="row">
+    <figure>
+      <div class="phone" aria-label="Today: the update button squeezes the title">
+        <div class="status"><span>21:04</span><span>5G ▮▮▮</span></div>
+        <div class="top"><span class="logo"></span><span class="word squeezed">SOLINEAR</span><span class="btn">Downloading 42%</span><span class="icon">↻</span></div>
+        <div class="rule"></div>
+        <div class="mk">01 // Your devices</div>
+        <div class="sub">Signed in as you@example.com</div>
+        <div class="dev"><span class="dot"></span><span class="grow">Gaming-PC</span><span class="tag">Windows</span><span class="muted">›</span></div>
+        <div class="dev"><span class="dot off"></span><span class="grow">Studio Mac</span><span class="tag">Asleep</span><span style="font-size:10px">WAKE</span></div>
+        <div class="spacer"></div>
+        <div class="outline">Sign out</div>
+        <div class="outline">Moonlight PCs (advanced)</div>
+      </div>
+      <figcaption><b>Today.</b> The title gets cut to "SOL…" while it downloads.</figcaption>
+    </figure>
+
+    <figure>
+      <div class="phone" aria-label="Option A: update strip at the bottom">
+        <div class="status"><span>21:04</span><span>5G ▮▮▮</span></div>
+        <div class="top"><span class="logo"></span><span class="word">SOLINEAR</span><span class="icon">↻</span></div>
+        <div class="rule"></div>
+        <div class="mk">01 // Your devices</div>
+        <div class="sub">Signed in as you@example.com</div>
+        <div class="dev"><span class="dot"></span><span class="grow">Gaming-PC</span><span class="tag">Windows</span><span class="badge">0.2.20</span></div>
+        <div class="dev"><span class="dot off"></span><span class="grow">Studio Mac</span><span class="tag">Asleep</span><span style="font-size:10px">WAKE</span></div>
+        <div class="spacer"></div>
+        <div class="strip" id="strip">
+          <div class="l1"><div class="grow"><b id="s-title">Build 16 is ready</b><span id="s-sub">You have build 15 · What's new</span></div><button class="btn" id="s-btn" type="button">Update</button><span class="x" id="s-x" aria-label="Later">✕</span></div>
+          <div class="bar" id="s-bar" hidden><i id="s-fill"></i></div>
+        </div>
+        <div class="outline">Sign out</div>
+        <div class="outline">Moonlight PCs (advanced)</div>
+      </div>
+      <figcaption><b class="pick">A · Recommended.</b> An update strip above the bottom buttons. It only shows when there is something to say. The title row never changes.</figcaption>
+    </figure>
+
+    <figure>
+      <div class="phone" aria-label="Option B: bottom tab bar with an Updates tab">
+        <div class="status"><span>21:04</span><span>5G ▮▮▮</span></div>
+        <div class="top"><span class="logo"></span><span class="word">SOLINEAR</span><span class="icon">↻</span></div>
+        <div class="rule"></div>
+        <div class="mk">01 // Your devices</div>
+        <div class="sub">Signed in as you@example.com</div>
+        <div class="dev"><span class="dot"></span><span class="grow">Gaming-PC</span><span class="tag">Windows</span><span class="muted">›</span></div>
+        <div class="dev"><span class="dot off"></span><span class="grow">Studio Mac</span><span class="tag">Asleep</span><span style="font-size:10px">WAKE</span></div>
+        <div class="spacer"></div>
+        <div class="tabs"><div class="on">DEVICES</div><div>SETTINGS</div><div>ABOUT<span class="pip"></span></div></div>
+      </div>
+      <figcaption><b>B.</b> A bottom tab bar: Devices, Settings, About. A red dot on About when an update is waiting. It also gives the new Settings page (to-do #3) a home, but hides the update one tap away.</figcaption>
+    </figure>
+  </div>
+
+  <div class="stack" style="margin-top:22px">
+    <h3>Option A's states <span class="muted" style="font-weight:400;font-size:13px">(tap to preview on the middle phone)</span></h3>
+    <div class="states" role="group" aria-label="Strip state">
+      <button type="button" data-s="ready" aria-pressed="true">Available</button>
+      <button type="button" data-s="dl" aria-pressed="false">Downloading</button>
+      <button type="button" data-s="install" aria-pressed="false">Installing</button>
+      <button type="button" data-s="err" aria-pressed="false">Failed</button>
+    </div>
+    <p class="muted">A and B can be combined later: the strip now, the tab bar when the Settings page lands. The same strip goes at the bottom of the sidebar on Windows and Mac, so all three apps look and work the same. The amber <span class="badge">0.2.20</span> on a device means that PC runs an older Solinear (see 2d).</p>
+  </div>
+
+  <h2>1b. Settings with option A</h2>
+  <p class="muted" style="margin-top:8px">With the update gone from the title row, there's room for a gear next to ↻. The gear opens Settings; Advanced is a row at the bottom of Settings. "Moonlight PCs (advanced)" moves into Settings too, so the device list ends with Sign out and the update strip.</p>
+  <div class="row">
+    <figure>
+      <div class="phone" aria-label="Device list with a settings gear">
+        <div class="status"><span>21:04</span><span>5G ▮▮▮</span></div>
+        <div class="top"><span class="logo"></span><span class="word">SOLINEAR</span><span class="icon">↻</span><span class="icon" style="border-color:var(--red)">⚙</span></div>
+        <div class="rule"></div>
+        <div class="mk">01 // Your devices</div>
+        <div class="sub">Signed in as you@example.com</div>
+        <div class="dev"><span class="dot"></span><span class="grow">Gaming-PC</span><span class="tag">Windows</span><span class="muted">›</span></div>
+        <div class="dev"><span class="dot off"></span><span class="grow">Studio Mac</span><span class="tag">Asleep</span><span style="font-size:10px">WAKE</span></div>
+        <div class="spacer"></div>
+        <div class="strip"><div class="l1"><div class="grow"><b>Build 16 is ready</b><span>You have build 15 · What's new</span></div><span class="btn">Update</span></div></div>
+        <div class="outline">Sign out</div>
+      </div>
+      <figcaption><b>1. Device list.</b> ⚙ next to ↻ opens Settings.</figcaption>
+    </figure>
+
+    <figure>
+      <div class="phone" aria-label="Settings page">
+        <div class="status"><span>21:04</span><span>5G ▮▮▮</span></div>
+        <div class="top"><span class="icon">‹</span><span class="word">SETTINGS</span></div>
+        <div class="rule"></div>
+        <div class="mk">01 // Stream</div>
+        <div class="set"><span class="grow">Quality</span><span class="muted">20 Mbps</span></div>
+        <div class="slider"><i style="width:30%"></i></div>
+        <div class="set"><span class="grow">Drag speed</span><span class="muted">Very fast</span></div>
+        <div class="slider"><i style="width:40%"></i></div>
+        <div class="mk" style="margin-top:12px">02 // Privacy on the host</div>
+        <div class="set"><span class="grow">Black out its screens</span><span class="sw on"></span></div>
+        <div class="set"><span class="grow">Lock when I leave</span><span class="sw"></span></div>
+        <div class="mk" style="margin-top:12px">03 // App</div>
+        <div class="set"><span class="grow">Language</span><span class="muted">System ›</span></div>
+        <div class="set"><span class="grow">Advanced</span><span class="muted">›</span></div>
+        <div class="set"><span class="grow">About · build 15</span><span class="muted">›</span></div>
+      </div>
+      <figcaption><b>2. Settings.</b> Solinear's own options: the bitrate and drag sliders, the two privacy toggles, language. Advanced is the last group.</figcaption>
+    </figure>
+
+    <figure>
+      <div class="phone" aria-label="Advanced settings page">
+        <div class="status"><span>21:04</span><span>5G ▮▮▮</span></div>
+        <div class="top"><span class="icon">‹</span><span class="word">ADVANCED</span></div>
+        <div class="rule"></div>
+        <div class="mk">01 // Video</div>
+        <div class="set"><span class="grow">Resolution</span><span class="muted">Match host ›</span></div>
+        <div class="set"><span class="grow">Frame rate</span><span class="muted">Match host ›</span></div>
+        <div class="set"><span class="grow">Codec</span><span class="muted">Auto ›</span></div>
+        <div class="set"><span class="grow">HDR</span><span class="sw"></span></div>
+        <div class="mk" style="margin-top:12px">02 // Audio &amp; input</div>
+        <div class="set"><span class="grow">Audio</span><span class="muted">Stereo ›</span></div>
+        <div class="set"><span class="grow">Play audio on host</span><span class="sw"></span></div>
+        <div class="set"><span class="grow">Frame pacing</span><span class="muted">Balanced ›</span></div>
+        <div class="mk" style="margin-top:12px">03 // Other</div>
+        <div class="set"><span class="grow">Moonlight PCs</span><span class="muted">›</span></div>
+        <div class="set"><span class="grow">Reset to defaults</span></div>
+      </div>
+      <figcaption><b>3. Advanced.</b> Moonlight's own settings in our look. It writes the same preferences Moonlight reads, so nothing is stored twice.</figcaption>
+    </figure>
+  </div>
+  <p class="muted" style="margin-top:18px">Desktop gets the same split: the sidebar's Settings page holds Solinear's options, and an Advanced section at its bottom holds Moonlight's.</p>
+
+  <h2>2. One updater for every app</h2>
+  <div class="tw">
+    <table>
+      <thead><tr><th>App</th><th>Today</th><th>Plan</th></tr></thead>
+      <tbody>
+        <tr><td><b>Android</b></td><td><span class="pill ok">Works</span><br><span class="muted">Reads the <code>android-build</code> release. Android checks the signing key itself.</span></td><td>Keep. Move the button into the strip above.</td></tr>
+        <tr><td><b>Mac</b></td><td><span class="pill part">Partly</span><br><span class="muted">Only builds made by CI update themselves. A hand-built .dmg (like 0.2.22) has no build number and never updates, which is how the Mac got stuck on 0.2.9.</span></td><td>Every build gets a number, including the .dmg. Same <code>mac-build</code> release, plus a signature check.</td></tr>
+        <tr><td><b>Windows</b></td><td><span class="pill no">None</span><br><span class="muted">You download each .msi by hand.</span></td><td>New <code>windows-build</code> release. The app downloads the .msi, checks the signature, stops the stream service, runs <code>msiexec /passive</code> and reopens.</td></tr>
+        <tr><td><b>Waker</b></td><td><span class="pill no">None</span><br><span class="muted">Flashed over USB.</span></td><td>Later, if ever: over-the-air flashing needs a second firmware slot the 4 MB dongle can fit, but it is risky. Leave it on USB for now.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 style="margin-top:28px">2a. Same flow everywhere</h3>
+  <ol class="steps">
+    <li>Check GitHub at start and every 6 hours. GitHub only hosts the files; no server of ours.</li>
+    <li>Compare build numbers ("Solinear for X · build N" in the release title, as today).</li>
+    <li>Show the strip with the release notes behind "What's new".</li>
+    <li>On Update: download to a temp folder on the app's own drive, check the signature, install, reopen.</li>
+    <li>Clean up the download afterwards, success or not.</li>
+  </ol>
+
+  <h3 style="margin-top:28px">2b. Safety rules</h3>
+  <ul class="rules">
+    <li><b>Signed files.</b> The release script signs each .msi and .zip with a private key that stays in <code>E:\solinear-android\keys</code>, never in the repo. The app has the public key built in and refuses a file that doesn't match. Someone who gets into the GitHub account still can't push a bad update.</li>
+    <li><b>Never mid-stream.</b> No install while you're streaming, or while someone is streaming this computer. The strip waits and says so.</li>
+    <li><b>Downloads only from github.com</b> release assets (already true on Mac and Android).</li>
+    <li><b>No downgrades.</b> A lower build number is ignored.</li>
+  </ul>
+
+  <h3 style="margin-top:28px">2c. Hosts nobody sits at</h3>
+  <p class="muted" style="margin-top:8px">A setting, <b style="color:var(--text)">Update by itself when nobody is connected</b>, off by default. When on, the host installs at night if no stream is running. If the new build fails to start twice, the Windows .msi is still in the temp folder, but rollback is out of scope for the first version.</p>
+
+  <h3 style="margin-top:28px">2d. Update a PC from your phone</h3>
+  <p class="muted" style="margin-top:8px">Each host already reports itself in its agent <code>/info</code>. Add its build number. A device that's behind gets the amber badge, and its menu gets <b style="color:var(--text)">Update this PC</b>, which asks that host to run its own updater (same rules: signed, never mid-stream). The fix for "the Mac is on an old version and I'm not there".</p>
+
+  <h2>3. Order to build</h2>
+  <ol class="steps">
+    <li>Android strip (small, fixes the squeeze right away).</li>
+    <li>Build numbers on every desktop build + Windows updater + signatures.</li>
+    <li>Same strip on the desktop sidebar.</li>
+    <li>Version badge and "Update this PC" from another device.</li>
+    <li>Auto-update for unattended hosts.</li>
+  </ol>
+</div>
+
+<script>
+const S = {
+  ready:   { t: "Build 16 is ready", s: "You have build 15 · What's new", b: "Update", bar: false, err: false },
+  dl:      { t: "Downloading build 16", s: "18.4 of 43.0 MB", b: "Cancel", bar: 43, err: false },
+  install: { t: "Installing build 16", s: "Android will ask you to confirm", b: "", bar: 100, err: false },
+  err:     { t: "Update failed", s: "Download stopped. Check your connection.", b: "Retry", bar: false, err: true },
+};
+const $ = (id) => document.getElementById(id);
+function show(k) {
+  const v = S[k];
+  $("s-title").textContent = v.t; $("s-sub").textContent = v.s;
+  $("s-btn").textContent = v.b; $("s-btn").hidden = !v.b;
+  $("s-bar").hidden = v.bar === false; $("s-fill").style.width = (v.bar || 0) + "%";
+  $("strip").classList.toggle("err", v.err);
+  $("s-x").hidden = k === "install";
+  document.querySelectorAll(".states button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.s === k)));
+}
+document.querySelectorAll(".states button").forEach((b) => (b.onclick = () => show(b.dataset.s)));
+</script>

@@ -108,7 +108,7 @@ flowchart LR
 | Android | [`android-patches/`](android-patches/) | 基於 moonlight-android 的修改，加上 `release.ps1`。 |
 | Waker | [`waker/`](waker/) | ESP-IDF 5.3 韌體，使用 [MicroLink](https://github.com/CamM2325/microlink)（非官方的 ESP32 Tailscale 用戶端）。 |
 
-設計說明在 [PLAN.md](PLAN.md) 和 [app/CONTRACT.md](app/CONTRACT.md)（英文）。
+設計說明在 [app/CONTRACT.md](app/CONTRACT.md)（英文）。
 
 ## 隱私
 

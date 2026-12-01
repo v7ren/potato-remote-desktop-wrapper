@@ -497,6 +497,10 @@ impl App {
 
     pub fn set_hosting(self: &Arc<Self>, enabled: bool) -> R {
         if enabled {
+            // a Mac host without both would stream a black screen or ignore clicks and keys
+            if cfg!(target_os = "macos") && crate::perms::status() != (true, true) {
+                return Err("Allow Screen Recording and Accessibility for Solinear first.".into());
+            }
             if !admin::is_admin() {
                 self.save_cfg(|c| {
                     c.insert("host".into(), true.into()); // the elevated copy starts hosting by itself

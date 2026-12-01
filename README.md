@@ -108,7 +108,7 @@ The PC to wake needs a wired network connection, Wake-on-LAN switched on in its 
 | Android | [`android-patches/`](android-patches/) | Patches on moonlight-android, plus `release.ps1`. |
 | Waker | [`waker/`](waker/) | ESP-IDF 5.3 firmware using [MicroLink](https://github.com/CamM2325/microlink) (an unofficial Tailscale client for ESP32). |
 
-The design notes are in [PLAN.md](PLAN.md) and [app/CONTRACT.md](app/CONTRACT.md).
+The design notes are in [app/CONTRACT.md](app/CONTRACT.md).
 
 ## Privacy
 

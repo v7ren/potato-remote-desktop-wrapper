@@ -75,8 +75,11 @@ function renderThisPc() {
   $("deviceName").textContent = S.device_name || "";
   const sw = $("hostSwitch");
   sw.setAttribute("aria-checked", String(!!S.is_host));
-  sw.disabled = !S.can_host;
   const on = !!S.is_host;
+  const perms = S.perms || {};
+  // a Mac can only start hosting once both permissions are on (turning it off always works)
+  const needPerms = S.mac && S.can_host && !on && (perms.screen === false || perms.input === false);
+  sw.disabled = !S.can_host || needPerms;
   $("hostStatus").textContent = !S.can_host ? "Not available" : on ? "Ready" : "Off";
   $("hostLed").className = "led" + (on ? " red pulse" : "");
   $("navLed").className = "led" + (on ? " red pulse" : "");
@@ -85,11 +88,11 @@ function renderThisPc() {
   if (!S.can_host) note.textContent = S.mac
     ? "To stream this Mac, install Sunshine (brew tap LizardByte/homebrew && brew install sunshine) and reopen Solinear."
     : "Streaming from this PC isn't available yet.";
+  else if (needPerms) note.textContent = "Allow Screen Recording and Accessibility below to turn this on.";
   else if (on && !S.mac) note.textContent = "Solinear runs as admin while hosting, so your input reaches games that run as admin.";
   else if (!on && !S.mac) note.textContent = "Turning this on asks Windows for admin: games that run as admin only take input from an admin app.";
   else note.hidden = true;
-  $("macPerms").hidden = !(S.mac && on);
-  const perms = S.perms || {};
+  $("macPerms").hidden = !(S.mac && S.can_host);
   for (const [k, txt, btn] of [["screen", "permScreen", "allowScreen"], ["input", "permInput", "allowInput"]]) {
     $(txt).textContent = perms[k] === false ? "OFF" : "ON";
     $(btn).hidden = perms[k] !== false;
@@ -320,3 +323,4 @@ go("devices");
 loadSettings();
 refresh();
 setInterval(() => { if (!signing) refresh(); }, 15000);
+window.addEventListener("focus", () => { if (!signing) refresh(); }); // pick up permissions allowed in System Settings
