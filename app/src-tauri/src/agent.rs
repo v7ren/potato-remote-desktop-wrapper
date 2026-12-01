@@ -22,6 +22,8 @@ pub trait Hooks: Send + Sync {
     fn keys(&self, client_os: &str) -> bool;
     /// True if the server restarted.
     fn screen(&self, id: &str) -> bool;
+    /// What the client wants for the stream it is about to start (privacy options, its own name).
+    fn session(&self, _blackout: bool, _lock: bool, _client: &str) {}
     /// What the owner lets AI agents do here: (control = screenshot and input, shell = commands). Off by default.
     fn ai_allowed(&self) -> (bool, bool) {
         (false, false)
@@ -47,7 +49,7 @@ pub fn body_cap(path: &str) -> usize {
     if path == "/file/put" || path == "/clip/set" { crate::files::MAX_UPLOAD_BODY } else { MAX_BODY }
 }
 
-pub const ACTIONS: [&str; 9] = ["lock", "signout", "restart", "shutdown", "explorer", "taskmgr", "control", "hotcorners-off", "hotcorners-on"];
+pub const ACTIONS: [&str; 10] = ["lock", "signout", "restart", "shutdown", "sleep", "explorer", "taskmgr", "control", "hotcorners-off", "hotcorners-on"];
 
 pub struct Agent {
     pub owner: String,
@@ -69,7 +71,7 @@ impl Agent {
         }
         let ai = path.strip_prefix("/ai/").filter(|op| ["screenshot", "act", "run"].contains(op));
         let share = path.strip_prefix('/').filter(|op| SHARE.contains(op));
-        if method != "POST" || (ai.is_none() && share.is_none() && !["/pair", "/cancel", "/action", "/keys", "/screen"].contains(&path)) {
+        if method != "POST" || (ai.is_none() && share.is_none() && !["/pair", "/cancel", "/action", "/keys", "/screen", "/session"].contains(&path)) {
             return err(404, "not found");
         }
         if self.owner.is_empty() || !login.is_some_and(|l| l.eq_ignore_ascii_case(&self.owner)) {
@@ -111,6 +113,11 @@ impl Agent {
                     return err(400, "unknown os");
                 }
                 (200, json!({"status": true, "restarted": self.hooks.keys(&os)}))
+            }
+            "/session" => {
+                let flag = |k: &str| body[k].as_bool().unwrap_or(false);
+                self.hooks.session(flag("blackout"), flag("lock"), &s("client"));
+                (200, json!({"status": true}))
             }
             "/screen" => {
                 let id = s("id");
@@ -216,6 +223,9 @@ mod tests {
         fn screen(&self, id: &str) -> bool {
             self.log.lock().unwrap().push(format!("screen:{id}"));
             true
+        }
+        fn session(&self, blackout: bool, lock: bool, client: &str) {
+            self.log.lock().unwrap().push(format!("session:{blackout}:{lock}:{client}"));
         }
         fn ai_allowed(&self) -> (bool, bool) {
             *self.ai.lock().unwrap()
@@ -358,6 +368,17 @@ mod tests {
         t.who(Some("stranger@gmail.com"));
         assert_eq!(t.post("/screen", json!({"id": r"\\.\DISPLAY1"})).0, 403);
         assert_eq!(t.log(), [r"screen:\\.\DISPLAY2"]);
+    }
+
+    #[test]
+    fn session_owner_only_and_flags_default_off() {
+        let t = T::new();
+        assert_eq!(t.post("/session", json!({"blackout": true, "client": "Pixel 8"})), (200, json!({"status": true})));
+        assert_eq!(t.post("/session", json!({"blackout": "yes"})).0, 200); // not a bool: off
+        t.who(Some("stranger@gmail.com"));
+        assert_eq!(t.post("/session", json!({"blackout": true})).0, 403);
+        assert_eq!(t.post("/action", json!({"action": "sleep"})).0, 403);
+        assert_eq!(t.log(), ["session:true:false:Pixel 8", "session:false:false:"]);
     }
 
     #[test]

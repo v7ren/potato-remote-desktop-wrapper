@@ -123,3 +123,29 @@ Every host agent also answers its owner's other devices on `POST /clip/get` (`{t
 batch adds `from` and `batch_done`). `/info` says `"share": 1`. Files land in the receiver's Settings → Files
 folder, under the sender's relative path, never outside it and never over an existing file (files.rs). While
 streaming, the client keeps both clipboards' text the same (commands.rs: clip_loop).
+
+## Stream presence, privacy, Waker heartbeat (presence.rs, privacy.rs)
+
+A hosting Solinear watches the streaming server's log (`apollo/apollo.log`, both Apollo and Sunshine) for
+`CLIENT CONNECTED` / `CLIENT DISCONNECTED`: one stream starts at the first connection and ends 10 s after the
+last disconnect (a restart of the server for a screen switch is not an end). Prep-command do/undo hooks were
+not used: their undo only runs when the app is terminated, not when the client closes the stream, and Sunshine
+passes no client name. The login is always the owner's (other accounts never reach the server); the device name
+is `client` of `POST /session` ("A device" if the client never sent one).
+
+`POST /session {blackout?: bool, lock?: bool, client?: str}` (owner only, answers `{status: true}`): call it just
+before streaming. Applies to the next stream that starts within 5 min. Effective setting = the host's
+`privacy_blackout` / `privacy_lock` OR the request. `POST /action {action: "sleep"}` is new (Windows
+`SetSuspendState`, Mac `pmset sleepnow`). `/info` adds `"sleep": 1, "session": 1`.
+
+On start: a system notification (and in-app toast) "<device> (<login>) is now streaming this PC|Mac" unless config
+`notify_connect` is false (default true), the tray tooltip names the device, and with blackout every monitor is
+covered by a black, click-through, always-on-top window excluded from capture (the stream still shows the real
+desktop; the UAC/secure desktop and the lock screen are not covered). On end: covers removed, then the `lock`
+action if lock is on (Windows LockWorkStation; Mac `pmset displaysleepnow`, which locks when "require password after
+sleep" is on). A file received also raises the notification.
+
+Waker heartbeat: while hosting, every 60 s (and at each stream start/end) `here <lan-ip> <host-name> [<client>]` goes to every
+online tailnet peer named `solinear-waker*` (UDP 9); the LAN IP is the interface with the default route.
+`bye sleep` (action `sleep`) or `bye off` (`shutdown`, `restart`) is sent first, waiting at most 4 s. Not sent:
+a sleep or shutdown started on the PC itself (the Waker's ARP check covers it).

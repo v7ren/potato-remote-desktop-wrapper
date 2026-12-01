@@ -56,10 +56,12 @@ pub struct App {
     pub tray: OnceLock<crate::tray::Switches>,
     /// files other devices are sending here (files.rs)
     receiver: files::Receiver,
+    /// who is streaming this host, and what its client asked for (presence.rs)
+    pub presence: crate::presence::Presence,
 }
 
 /// Tailnet name prefix of a Solinear Waker (waker/), the ESP32 that sends Wake-on-LAN at home.
-const WAKER: &str = "solinear-waker";
+pub const WAKER: &str = "solinear-waker";
 
 type R = Result<Value, String>;
 
@@ -112,7 +114,7 @@ impl HostHooks {
 impl Hooks for HostHooks {
     fn info(&self) -> Value {
         json!({"name": self.name, "solinear": 1, "os": if MAC { "mac" } else { "windows" }, "screens": screens::list(),
-               "ai_control": self.ai_allowed().0, "share": 1, "macs": apollo::macs()})
+               "ai_control": self.ai_allowed().0, "share": 1, "macs": apollo::macs(), "sleep": 1, "session": 1})
     }
     fn submit(&self, pin: &str, name: &str, ip: &str) -> bool {
         apollo::submit_pin(&self.app.cfg.lock().unwrap().clone(), pin, name, ip)
@@ -129,7 +131,11 @@ impl Hooks for HostHooks {
         }
     }
     fn action(&self, name: &str) -> bool {
+        crate::presence::bye(&self.app, name); // the waker learns "asleep" / "off" before the PC goes quiet
         apollo::run_action(name)
+    }
+    fn session(&self, blackout: bool, lock: bool, client: &str) {
+        self.app.presence.request(blackout, lock, client);
     }
     // shortcut: a restart drops any other stream running on this host at that moment (rare for one owner)
     fn keys(&self, client_os: &str) -> bool {
@@ -167,6 +173,7 @@ impl Hooks for HostHooks {
                             let from = body["from"].as_str().unwrap_or("another device");
                             let what = if n == 1 { "a file".to_string() } else { format!("{n} files") };
                             self.app.toast(&format!("Received {what} from {from} → {}", inbox.display()));
+                            crate::presence::popup(&self.app, &format!("Received {what} from {from}"));
                         }
                         (200, v)
                     }
@@ -223,7 +230,16 @@ impl App {
             handle: OnceLock::new(),
             tray: OnceLock::new(),
             receiver: files::Receiver::default(),
+            presence: Default::default(),
         })
+    }
+
+    pub fn cfg_bool(&self, key: &str, default: bool) -> bool {
+        self.cfg.lock().unwrap().get(key).and_then(Value::as_bool).unwrap_or(default)
+    }
+
+    pub fn net_ref(&self) -> Arc<dyn Net> {
+        self.net.clone()
     }
 
     pub fn toast(&self, msg: &str) {
@@ -437,6 +453,8 @@ impl App {
                     apollo::grant_all_perms(&c);
                 });
                 *self.cfg.lock().unwrap() = cfg;
+                let host = me.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(moonlight::hostname);
+                crate::presence::watch(self, login, host);
             }
             Err(e) => {
                 *slot = None;
@@ -750,7 +768,7 @@ impl App {
     pub fn save_settings(self: &Arc<Self>, quality: String, display_mode: String, reverse_scroll: bool, match_keys: bool,
                          privacy_blackout: bool, privacy_lock: bool, notify_connect: bool) -> R {
         self.save_cfg(|c| {
-            c.insert("privacy_blackout".into(), privacy_blackout.into()); // behaviour comes later
+            c.insert("privacy_blackout".into(), privacy_blackout.into());
             c.insert("privacy_lock".into(), privacy_lock.into());
             c.insert("notify_connect".into(), notify_connect.into());
             c.insert("quality".into(), quality.into());

@@ -357,6 +357,7 @@ pub fn run_action(name: &str) -> bool {
         (false, "signout") => &["shutdown", "/l"],
         (false, "restart") => &["shutdown", "/r", "/t", "0"],
         (false, "shutdown") => &["shutdown", "/s", "/t", "0"],
+        (false, "sleep") => &["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"], // 0 = sleep, not hibernate
         (false, "explorer") => &["explorer.exe"],
         (false, "taskmgr") => &["taskmgr.exe"],
         (false, "control") => &["control.exe"],
@@ -364,6 +365,7 @@ pub fn run_action(name: &str) -> bool {
         (true, "signout") => &["osascript", "-e", "tell application \"System Events\" to log out"],
         (true, "restart") => &["osascript", "-e", "tell application \"System Events\" to restart"],
         (true, "shutdown") => &["osascript", "-e", "tell application \"System Events\" to shut down"],
+        (true, "sleep") => &["pmset", "sleepnow"],
         (true, "explorer") => &["open", "-a", "Finder"],
         (true, "taskmgr") => &["open", "-a", "Activity Monitor"],
         (true, "control") => &["open", "-a", "System Settings"],
