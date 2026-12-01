@@ -147,6 +147,8 @@ pub fn wait_for_server(addr: &str, timeout: Duration) -> bool {
 /// Ask the host to remap keys for this device's keyboard (Mac Cmd+C -> Ctrl+C on Windows, and back). The host
 /// restarts its server when the mapping changes, so wait for it before Moonlight connects.
 pub fn match_keys(net: &dyn Net, ip: &str, addr: &str, on: bool) {
+    // tell the host who is about to stream (its "now streaming" popup); older hosts answer 404, which is fine
+    let _ = agent_post(net, ip, "/session", json!({"client": hostname()}));
     let client_os = if !on { "" } else if MAC { "mac" } else { "windows" };
     if let Ok((200, v)) = agent_post(net, ip, "/keys", json!({"client_os": client_os})) {
         if v["restarted"] == true {
