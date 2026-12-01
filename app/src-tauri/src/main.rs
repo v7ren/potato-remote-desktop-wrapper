@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod acp;
 mod admin;
 mod agent;
 mod approve;
@@ -41,7 +42,7 @@ fn main() {
         return overlay::run(); // the stream toolbar process
     }
     if std::env::args().nth(1).as_deref() == Some("mcp") {
-        return mcp::run(); // an MCP server for AI agents on this computer; talks to the running Solinear
+        return mcp::run(std::env::args().any(|a| a == "--self")); // an MCP server for AI agents on this computer; talks to the running Solinear (--self: only this computer, for Agent mode)
     }
     if std::env::args().nth(1).as_deref() == Some("sign") {
         std::process::exit(updater::sign_cli(&std::env::args().skip(2).collect::<Vec<_>>())); // release signing, no app
@@ -94,7 +95,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             state, sign_in, switch_account, set_hosting, hosts, wake, host_action, settings, save_settings, advanced, save_advanced, play, set_autostart, session, disconnect,
-            update_check, update_install, update_progress, set_ai, approve_state, approve_set, approve_enrol, approve_remove, approve_decide, open_link, guests, guest_add, guest_remove, guest_answer, guest_end, choose_inbox, send_files, pick_and_send, allow
+            update_check, update_install, update_progress, set_ai, set_agent_mode, approve_state, approve_set, approve_enrol, approve_remove, approve_decide, open_link, guests, guest_add, guest_remove, guest_answer, guest_end, choose_inbox, send_files, pick_and_send, allow
         ])
         .build(context())
         .expect("failed to build Solinear")

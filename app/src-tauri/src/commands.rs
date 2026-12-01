@@ -121,9 +121,27 @@ impl HostHooks {
 
 impl Hooks for HostHooks {
     fn info(&self) -> Value {
-        json!({"name": self.name, "solinear": 1, "os": if MAC { "mac" } else { "windows" }, "screens": screens::list(),
+        let mut v = json!({"name": self.name, "solinear": 1, "os": if MAC { "mac" } else { "windows" }, "screens": screens::list(),
                "ai_control": self.ai_allowed().0, "share": 1, "input": 1, "macs": apollo::macs(), "sleep": 1, "session": 1,
-               "build": crate::updater::current(), "update": 1, "approve": self.app.approvals.ask() as u8})
+               "build": crate::updater::current(), "update": 1, "approve": self.app.approvals.ask() as u8});
+        if self.agent_allowed() {
+            v["agents"] = crate::acp::detect().iter().map(|a| json!({"id": a.id, "label": a.label})).collect();
+        }
+        v
+    }
+    fn agent_allowed(&self) -> bool {
+        self.app.cfg_bool("agent_mode", false)
+    }
+    fn agent(&self, op: &str, body: &Value, peer: &str) -> (u16, Value) {
+        let exe = std::env::current_exe().unwrap_or_default();
+        let mcp = crate::acp::conn::Spawn { program: exe, args: vec!["mcp".into(), "--self".into()], env: vec![] };
+        let (code, v) = crate::acp::task::global().call(op, body, &crate::acp::detect(), mcp, peer);
+        if op == "start" && code == 200 {
+            let who = body["device"].as_str().filter(|d| !d.is_empty()).unwrap_or(peer);
+            self.app.toast(&format!("Now running a task for {who} (Settings → Agent mode)."));
+            crate::presence::popup(&self.app, &format!("Now running a task for {who}"));
+        }
+        (code, v)
     }
     fn submit(&self, pin: &str, name: &str, ip: &str) -> bool {
         apollo::submit_pin(&self.app.cfg.lock().unwrap().clone(), pin, name, ip)
@@ -255,31 +273,7 @@ impl Hooks for HostHooks {
                 self.app.toast("An AI agent on your other device is using this computer (Settings → AI control).");
             }
         }
-        let out = self.app.cfg.lock().unwrap().get("output_name").and_then(Value::as_str).map(String::from);
-        let screen = control::target(out.as_deref());
-        let res = match op {
-            "screenshot" => control::screenshot(&screen),
-            "zoom" => control::zoom(&screen, body),
-            "ui/tree" => control::ui_tree(body, &screen),
-            "ui/find" => control::ui_find(body, &screen),
-            "ui/click" => control::ui_click(body, &screen, None),
-            "ui/type" => body["text"].as_str().ok_or("text missing".to_string()).and_then(|t| control::ui_click(body, &screen, Some(t))),
-            "job/start" => control::job_start(body["command"].as_str().unwrap_or(""), body["timeout_s"].as_u64().unwrap_or(600)),
-            "job/poll" => Ok(control::job_poll(body["id"].as_str().unwrap_or(""))),
-            "act" => control::compile(body["actions"].as_array().map_or(&[][..], |v| v), &screen)
-                .and_then(|ev| control::act(&ev)).map(|_| json!({"ok": true})),
-            _ => {
-                let secs = body["timeout_sec"].as_u64().unwrap_or(20).clamp(1, 25); // under the helper's 30 s
-                match body["command"].as_str() {
-                    Some(cmd) if !cmd.trim().is_empty() => Ok(control::run(cmd, Duration::from_secs(secs))),
-                    _ => Err("command missing".into()),
-                }
-            }
-        };
-        match res {
-            Ok(v) => (200, v),
-            Err(e) => (400, json!({"error": e})),
-        }
+        self.app.ai_local(op, body)
     }
 }
 
@@ -567,6 +561,42 @@ impl App {
         *slot = c.spawn().ok();
     }
 
+    /// One AI op on this computer (control.rs), for the agent endpoint (other devices) and Agent mode's own MCP.
+    pub fn ai_local(&self, op: &str, body: &Value) -> (u16, Value) {
+        let out = self.cfg.lock().unwrap().get("output_name").and_then(Value::as_str).map(String::from);
+        let screen = control::target(out.as_deref());
+        let res = match op {
+            "screenshot" => control::screenshot(&screen).inspect(|_| {
+                // Agent mode: a small copy of what the agent sees goes to the phone's chat
+                if crate::acp::task::global().running() {
+                    if let Some((data, w, h)) = control::thumb(&screen) {
+                        crate::acp::task::global().screenshot("image/png", &data, w, h);
+                    }
+                }
+            }),
+            "zoom" => control::zoom(&screen, body),
+            "ui/tree" => control::ui_tree(body, &screen),
+            "ui/find" => control::ui_find(body, &screen),
+            "ui/click" => control::ui_click(body, &screen, None),
+            "ui/type" => body["text"].as_str().ok_or("text missing".to_string()).and_then(|t| control::ui_click(body, &screen, Some(t))),
+            "job/start" => control::job_start(body["command"].as_str().unwrap_or(""), body["timeout_s"].as_u64().unwrap_or(600)),
+            "job/poll" => Ok(control::job_poll(body["id"].as_str().unwrap_or(""))),
+            "act" => control::compile(body["actions"].as_array().map_or(&[][..], |v| v), &screen)
+                .and_then(|ev| control::act(&ev)).map(|_| json!({"ok": true})),
+            _ => {
+                let secs = body["timeout_sec"].as_u64().unwrap_or(20).clamp(1, 25); // under the helper's 30 s
+                match body["command"].as_str() {
+                    Some(cmd) if !cmd.trim().is_empty() => Ok(control::run(cmd, Duration::from_secs(secs))),
+                    _ => Err("command missing".into()),
+                }
+            }
+        };
+        match res {
+            Ok(v) => (200, v),
+            Err(e) => (400, json!({"error": e})),
+        }
+    }
+
     /// The toolbar's commands (CONTRACT.md), by name, as forwarded from the toolbar process.
     pub fn toolbar_call(self: &Arc<Self>, name: &str, a: &Value) -> R {
         let s = |k: &str| a[k].as_str().map(String::from).ok_or(format!("missing {k}"));
@@ -616,6 +646,28 @@ impl App {
         }
         let mut body = if body.is_object() { body.clone() } else { json!({}) };
         body["from"] = self.net.status().ok().and_then(|m| m.name).unwrap_or_default().into(); // shown on the phone
+        if ip == "self" {
+            // Agent mode's own MCP (`mcp --self`): this computer, no network. Needs Agent mode; commands also need AI control + commands.
+            let (control, shell) = (self.cfg_bool("ai_control", false), self.cfg_bool("ai_control", false) && self.cfg_bool("ai_shell", false));
+            if !self.cfg_bool("agent_mode", false) {
+                return Err("Agent mode is off on this computer.".into());
+            }
+            if agent::SHELL_OPS.contains(&op) && !shell {
+                return Err(if control { "Commands are off on this computer (Settings → AI control)." } else { "Commands are off on this computer (Settings → AI control → run commands)." }.into());
+            }
+            // same phone-approval gate as the agent endpoint: 202-style {pending} that mcp.rs polls (approve_status "self")
+            return match self.approvals.gate(op, &body, Instant::now()) {
+                Ok(None) => match self.ai_local(op, &body) {
+                    (200, v) => Ok(v),
+                    (_, v) => Err(v["error"].as_str().unwrap_or("failed").to_string()),
+                },
+                Ok(Some((id, summary))) => {
+                    self.toast(&format!("An AI agent asks to: {summary}. Allow or deny it on your phone or in Solinear's settings."));
+                    Ok(json!({"pending": id}))
+                }
+                Err(()) => Err("Waiting for approval: no clicks or typing until it is answered (or too many requests are waiting).".into()),
+            };
+        }
         match self.net.agent("POST", ip, &format!("/ai/{op}"), Some(body), Duration::from_secs(40))? {
             (200 | 202, v) => Ok(v), // 202 {pending}: waiting for the owner's phone (mcp.rs polls approve_status)
             (404, _) => Err("That device's Solinear is too old for AI control: update it.".into()),
@@ -625,6 +677,9 @@ impl App {
 
     /// Where a request waiting for approval stands, asked by the AI that made it (mcp.rs).
     fn approve_status(self: &Arc<Self>, ip: &str, id: &str) -> R {
+        if ip == "self" {
+            return Ok(self.approvals.status(id, Instant::now()).1);
+        }
         match self.net.agent("POST", ip, "/approve/status", Some(json!({"id": id})), Duration::from_secs(10))? {
             (200, v) => Ok(v),
             (_, v) => Err(v["error"].as_str().unwrap_or("failed").to_string()),
@@ -866,7 +921,8 @@ impl App {
         let b = |k, d| c.get(k).and_then(Value::as_bool).unwrap_or(d);
         Ok(json!({"quality": s("quality", "auto"), "display_mode": s("display_mode", moonlight::DEFAULT_DISPLAY_MODE),
                   "reverse_scroll": b("reverse_scroll", false), "match_keys": b("match_keys", true),
-                  "ai_control": b("ai_control", false), "ai_shell": b("ai_shell", false),
+                  "ai_control": b("ai_control", false), "ai_shell": b("ai_shell", false), "agent_mode": b("agent_mode", false),
+                  "agents": crate::acp::detect().iter().map(|a| a.label).collect::<Vec<_>>(),
                   "privacy_blackout": b("privacy_blackout", false), "privacy_lock": b("privacy_lock", false),
                   "notify_connect": b("notify_connect", true),
                   "inbox": files::inbox(&c).to_string_lossy()}))
@@ -1011,6 +1067,18 @@ impl App {
         let hooks = HostHooks { app: self.clone(), name: String::new(), ai_noticed: Mutex::new(Some(Instant::now())) };
         self.approvals.answer(&id, allow, None, Instant::now(), Arc::new(hooks)).map_err(|(_, e)| e.to_string())?;
         self.approve_state()
+    }
+
+    /// Agent mode (acp/): the owner's phone may hand this computer a task for an AI agent already installed here.
+    /// Only this window can change it (not `save_settings`, not the agent endpoint). Switching off stops a running task.
+    pub fn set_agent_mode(self: &Arc<Self>, enabled: bool) -> R {
+        self.save_cfg(|c| {
+            c.insert("agent_mode".into(), enabled.into());
+        });
+        if !enabled {
+            crate::acp::task::global().stop();
+        }
+        self.settings()
     }
 
     /// The Advanced page's picks: only the keys the user set (see quality::ADV_KEYS).
@@ -1443,6 +1511,7 @@ commands! {
     approve_enrol(accept: bool);
     approve_remove();
     approve_decide(id: String, allow: bool);
+    set_agent_mode(enabled: bool);
     choose_inbox();
     allow(kind: String);
     open_link(url: String);
@@ -1458,6 +1527,30 @@ commands! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_mode_self_calls_go_through_phone_approvals() {
+        let app = App::new(Arc::new(crate::net::Stub("no helper".into())));
+        {
+            let mut c = app.cfg.lock().unwrap(); // in memory only, never saved
+            for k in ["agent_mode", "ai_control", "ai_shell"] {
+                c.insert(k.into(), true.into());
+            }
+        }
+        app.approvals.set_ask(true);
+        let pending = app.ai_call("self", "run", &json!({"command": "echo hi"})).unwrap();
+        let id = pending["pending"].as_str().expect("a command must wait for the phone").to_string();
+        assert_eq!(app.approve_status("self", &id).unwrap()["state"], "pending");
+        // while it waits, the agent may not click or type (it could press Allow on this PC)
+        assert!(app.ai_call("self", "act", &json!({"actions": []})).unwrap_err().contains("Waiting for approval"));
+        assert!(app.ai_call("self", "ui/click", &json!({})).is_err());
+        // a denied request never runs
+        app.approve_decide(id.clone(), false).unwrap();
+        assert_eq!(app.approve_status("self", &id).unwrap()["state"], "denied");
+        // with the switch off the same call is not held back
+        app.approvals.set_ask(false);
+        assert_eq!(app.ai_call("self", "run", &json!({"command": ""})).unwrap_err(), "command missing");
+    }
 
     #[test]
     fn toolbar_endpoint_needs_its_token_and_reports_no_stream() {

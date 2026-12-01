@@ -192,6 +192,14 @@ fn shot(screen: &Screen, region: (i32, i32, u32, u32), w: u32, h: u32) -> Result
               "scale": (region.2 as f64 / w as f64 * 1000.0).round() / 1000.0}))
 }
 
+/// A small picture of the screen for the phone's chat (Agent mode), at most 360 px wide: (base64 PNG, w, h).
+pub fn thumb(screen: &Screen) -> Option<(String, u32, u32)> {
+    use base64::Engine;
+    let (w, h) = (360.min(screen.w).max(1), ((screen.h as u64 * 360.min(screen.w) as u64) / screen.w.max(1) as u64).max(1) as u32);
+    let png = capture_png(screen, (0, 0, screen.w, screen.h), w, h).ok()?;
+    Some((base64::engine::general_purpose::STANDARD.encode(png), w, h))
+}
+
 /// A crop of the screenshot at the screen's real resolution (at most MAX_W wide). `x`/`y` say where the crop sits in
 /// the screenshot; `scale` is screen pixels per image pixel.
 pub fn zoom(screen: &Screen, b: &Value) -> Result<Value, String> {

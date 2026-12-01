@@ -42,6 +42,15 @@ pub trait Hooks: Send + Sync {
         err(404, "not found")
     }
 
+    /// Whether the owner switched Agent mode on (Settings, on this computer only). Off by default.
+    fn agent_allowed(&self) -> bool {
+        false
+    }
+    /// `/agent/<op>` (start, events, reply, permission, cancel), already owner- and switch-checked. `peer` is the caller's IP.
+    fn agent(&self, _op: &str, _body: &Value, _peer: &str) -> (u16, Value) {
+        err(404, "not found")
+    }
+
     /// `POST /input` (owner only, not behind the AI switch): validate, apply, reply.
     fn input(&self, _body: &Value) -> (u16, Value) {
         err(404, "not found")
@@ -74,6 +83,7 @@ pub trait Hooks: Send + Sync {
 
 /// Requests are small, but an `act` batch with typed text can pass 4 KB.
 pub const MAX_BODY: usize = 16 << 10;
+pub const AGENT_OPS: [&str; 5] = ["start", "events", "reply", "permission", "cancel"];
 const SHARE: [&str; 3] = ["clip/get", "clip/set", "file/put"];
 
 /// How much of a request's body is read: file chunks and clipboard text are bigger (still read before the
@@ -87,6 +97,29 @@ pub const AI_OPS: [&str; 10] = ["screenshot", "zoom", "act", "run", "job/start",
 pub const SHELL_OPS: [&str; 3] = ["run", "job/start", "job/poll"];
 
 pub const ACTIONS: [&str; 11] = ["lock", "signout", "restart", "shutdown", "sleep", "explorer", "taskmgr", "control", "hotcorners-off", "hotcorners-on", "update"];
+
+fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' if s.get(i + 1..i + 3).is_some_and(|h| u8::from_str_radix(h, 16).is_ok()) => {
+                out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap());
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
 
 pub struct Agent {
     pub owner: String,
@@ -124,15 +157,18 @@ impl Agent {
     /// `login`: the caller's tailnet login, None if unknown.
     /// `device`: the caller's device name, if known.
     pub fn handle(&self, method: &str, path: &str, peer: &str, login: Option<&str>, device: Option<&str>, body: &[u8]) -> (u16, Value) {
-        let (path, query) = path.split_once('?').unwrap_or((path, ""));
         if method == "GET" && path == "/info" {
             return (200, self.hooks.info());
         }
+        // /agent/events is a long poll; GET carries id and since in the query, POST in the body
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
+        let agent_op = path.strip_prefix("/agent/").filter(|op| AGENT_OPS.contains(op) && (method == "POST" || (method == "GET" && *op == "events")));
         let ai = path.strip_prefix("/ai/").filter(|op| AI_OPS.contains(op));
         let share = path.strip_prefix('/').filter(|op| SHARE.contains(op));
         let wait = method == "GET" && path == "/approve/wait";
         let approve = path.strip_prefix("/approve/").filter(|op| APPROVE.contains(op));
-        if !wait && (method != "POST" || (ai.is_none() && share.is_none() && approve.is_none() && !["/pair", "/cancel", "/action", "/keys", "/screen", "/session", "/input"].contains(&path))) {
+        let other = ai.is_none() && agent_op.is_none() && share.is_none() && approve.is_none() && !["/pair", "/cancel", "/action", "/keys", "/screen", "/session", "/input"].contains(&path);
+        if !wait && ((method != "POST" && agent_op.is_none()) || (agent_op.is_none() && query != "") || other) {
             return err(404, "not found");
         }
         let owner = !self.owner.is_empty() && login.is_some_and(|l| l.eq_ignore_ascii_case(&self.owner));
@@ -147,6 +183,24 @@ impl Agent {
             // long poll for the enrolled phone: `?seen=id,id` leaves out requests it already shows
             let seen: Vec<&str> = query.strip_prefix("seen=").map_or(vec![], |s| s.split(',').collect());
             return (200, self.approvals.wait(&seen, Duration::from_secs(25))); // under the helper's 30 s
+        }
+        if let Some(op) = agent_op {
+            if !self.hooks.agent_allowed() {
+                return err(403, "Agent mode is off on this computer. Turn it on in Solinear's settings there.");
+            }
+            let mut b = if body.is_empty() { json!({}) } else { serde_json::from_slice::<Value>(body).unwrap_or(Value::Null) };
+            if !b.is_object() || body.len() > MAX_BODY {
+                return err(400, "bad json");
+            }
+            for kv in query.split('&').filter(|s| !s.is_empty()) {
+                let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+                b[k] = match k {
+                    "since" => v.parse::<u64>().unwrap_or(0).into(),
+                    "wait_s" => v.parse::<f64>().unwrap_or(25.0).into(),
+                    _ => pct_decode(v).into(),
+                };
+            }
+            return self.hooks.agent(op, &b, peer);
         }
         if path == "/cancel" {
             match guest {
@@ -331,6 +385,7 @@ mod tests {
         log: Mutex<Vec<String>>,
         ai: Mutex<(bool, bool)>,
         bodies: Mutex<Vec<Value>>,
+        agent_on: Mutex<bool>,
     }
 
     impl Whois for Fake {
@@ -375,6 +430,13 @@ mod tests {
             self.log.lock().unwrap().push(format!("ai:{op}"));
             (200, json!({"ok": true}))
         }
+        fn agent_allowed(&self) -> bool {
+            *self.agent_on.lock().unwrap()
+        }
+        fn agent(&self, op: &str, body: &Value, _peer: &str) -> (u16, Value) {
+            self.log.lock().unwrap().push(format!("agent:{op}:{}:{}", body["id"].as_str().unwrap_or(""), body["since"]));
+            (200, json!([]))
+        }
         fn input(&self, body: &Value) -> (u16, Value) {
             self.log.lock().unwrap().push(format!("input:{}", body["events"].as_array().map_or(0, |a| a.len())));
             (200, json!({"ok": true}))
@@ -411,7 +473,7 @@ mod tests {
 
     impl T {
         fn new() -> T {
-            let fake = Arc::new(Fake { login: Mutex::new(Some("owner@gmail.com".into())), log: Mutex::new(vec![]), ai: Mutex::new((false, false)), bodies: Mutex::default(), guest: Mutex::new(None), admitted: AtomicBool::new(false), ask_ok: AtomicBool::new(false) });
+            let fake = Arc::new(Fake { login: Mutex::new(Some("owner@gmail.com".into())), log: Mutex::new(vec![]), ai: Mutex::new((false, false)), bodies: Mutex::default(), agent_on: Mutex::new(false), guest: Mutex::new(None), admitted: AtomicBool::new(false), ask_ok: AtomicBool::new(false) });
             let approvals = Arc::new(Approvals::default());
             let agent = Arc::new(Agent { owner: "owner@gmail.com".into(), whois: fake.clone(), hooks: fake.clone(), secret: None, approvals: approvals.clone() });
             T { fake, approvals, run: serve("127.0.0.1:0", agent).unwrap() }
@@ -420,6 +482,12 @@ mod tests {
         fn post(&self, path: &str, body: Value) -> (u16, Value) {
             let a: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
             let mut r = a.post(format!("http://127.0.0.1:{}{path}", self.run.port)).send_json(body).unwrap();
+            (r.status().as_u16(), r.body_mut().read_json().unwrap())
+        }
+
+        fn get(&self, path: &str) -> (u16, Value) {
+            let a: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+            let mut r = a.get(format!("http://127.0.0.1:{}{path}", self.run.port)).call().unwrap();
             (r.status().as_u16(), r.body_mut().read_json().unwrap())
         }
 
@@ -606,6 +674,32 @@ mod tests {
     }
 
     #[test]
+    fn agent_mode_owner_only_and_off_by_default() {
+        let t = T::new();
+        for op in AGENT_OPS {
+            assert_eq!(t.post(&format!("/agent/{op}"), json!({"id": "a"})).0, 403, "{op}: switch off"); // off by default
+        }
+        assert_eq!(t.get("/agent/events?id=a&since=2").0, 403);
+        *t.fake.agent_on.lock().unwrap() = true;
+        assert_eq!(t.post("/agent/start", json!({"agent": "claude", "prompt": "x"})).0, 200);
+        assert_eq!(t.get("/agent/events?id=ab%20c&since=7&wait_s=1").0, 200); // the long poll is a GET with a query
+        assert_eq!(t.get("/agent/start").0, 404); // only events may be a GET
+        assert_eq!(t.get("/info?x=1").0, 404);
+        assert_eq!(t.post("/agent/format", json!({})).0, 404);
+        t.who(Some("stranger@gmail.com"));
+        assert_eq!(t.post("/agent/start", json!({"agent": "claude", "prompt": "x"})).0, 403); // never another account
+        assert_eq!(t.get("/agent/events?id=a").0, 403);
+        t.who(None);
+        assert_eq!(t.post("/agent/cancel", json!({"id": "a"})).0, 403);
+        assert_eq!(t.log(), ["agent:start::null", "agent:events:ab c:7"]);
+    }
+
+    #[test]
+    fn pct_decoding() {
+        assert_eq!(pct_decode("a%20b+c%E4%BD%A0%zz%"), "a b c你%zz%");
+    }
+
+    #[test]
     fn input_owner_only_and_not_behind_the_ai_switch() {
         let t = T::new();
         assert_eq!(t.post("/input", json!({"events": [{}, {}]})).0, 200); // ai switch is off
@@ -657,6 +751,18 @@ mod tests {
         for (path, body) in EVERYTHING {
             assert_eq!(t.post(path, serde_json::from_str(body).unwrap()).0, 200, "{path}");
         }
+    }
+
+    #[test]
+    fn a_guest_never_reaches_agent_mode() {
+        let t = T::new();
+        guest_of(&t, true, true);
+        t.fake.admitted.store(true, Ordering::SeqCst);
+        *t.fake.agent_on.lock().unwrap() = true;
+        assert_eq!(t.post("/agent/start", json!({"agent": "claude", "prompt": "x"})).0, 403);
+        assert_eq!(t.post("/agent/permission", json!({"id": "a", "request_id": "r", "allow": true})).0, 403);
+        assert_eq!(t.get("/agent/events?id=a").0, 403);
+        assert!(t.log().is_empty(), "{:?}", t.log());
     }
 
     #[test]
@@ -805,7 +911,7 @@ mod tests {
 
     #[test]
     fn behind_helper_only_the_secret_makes_a_caller_known() {
-        let fake = Arc::new(Fake { login: Mutex::new(Some("owner@gmail.com".into())), log: Mutex::new(vec![]), ai: Mutex::new((false, false)), bodies: Mutex::default(), guest: Mutex::new(None), admitted: AtomicBool::new(false), ask_ok: AtomicBool::new(false) });
+        let fake = Arc::new(Fake { login: Mutex::new(Some("owner@gmail.com".into())), log: Mutex::new(vec![]), ai: Mutex::new((false, false)), bodies: Mutex::default(), agent_on: Mutex::new(false), guest: Mutex::new(None), admitted: AtomicBool::new(false), ask_ok: AtomicBool::new(false) });
         let agent = Arc::new(Agent { owner: "owner@gmail.com".into(), whois: fake.clone(), hooks: fake.clone(), secret: Some("s3cret".into()), approvals: Default::default() });
         let run = serve("127.0.0.1:0", agent).unwrap();
         let post = |hs: &[(&str, &str)]| {

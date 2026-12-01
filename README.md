@@ -132,6 +132,7 @@ It builds on, and ships modified versions of, these projects:
 | [Apollo](https://github.com/ClassicOldSong/Apollo) / [Sunshine](https://github.com/LizardByte/Sunshine) | GPL-3.0 |
 | [Tailscale](https://github.com/tailscale/tailscale) (`tsnet`) | BSD-3-Clause |
 | [MicroLink](https://github.com/CamM2325/microlink) (Waker firmware) | MIT |
+| [Potato Workspace](https://github.com/Potato-dev-inc) (Potato-dev-inc), ACP client code in `app/src-tauri/src/acp/` | MIT |
 
 Our changes to them are in [`moonlight-patches/`](moonlight-patches/), [`apollo-patches/`](apollo-patches/) and [`android-patches/`](android-patches/).
 

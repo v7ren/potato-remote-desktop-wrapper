@@ -45,6 +45,7 @@
   pick_and_send: () => ({ ok: true, files: 2 }),
   send_files: () => ({ ok: true, files: 1 }),
   approve_state: () => ({ ask: false, approver: null, enrol: null, pending: [] }),
+  set_agent_mode: ({ enabled }) => (settings = { ...settings, agent_mode: enabled, agents: ["Claude"] }),
   set_ai: ({ control, shell }) => (settings = { ...settings, ai_control: control, ai_shell: control && shell }),
     update_check: () => ({ current: 41, available: q.has("update") ? 42 : null, notes: "Update this PC from another device.\nSafer updates: signed files." }),
     update_install: async () => { if (q.has("fail")) { await wait(2500); throw "The signature doesn't match."; } return new Promise(() => {}); },

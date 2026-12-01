@@ -132,6 +132,7 @@ Solinear 是以 **GNU 通用公共授權條款第 3 版（GPL-3.0）** 發布的
 | [Apollo](https://github.com/ClassicOldSong/Apollo) / [Sunshine](https://github.com/LizardByte/Sunshine) | GPL-3.0 |
 | [Tailscale](https://github.com/tailscale/tailscale)（`tsnet`） | BSD-3-Clause |
 | [MicroLink](https://github.com/CamM2325/microlink)（Waker 韌體） | MIT |
+| [Potato Workspace](https://github.com/Potato-dev-inc)（Potato-dev-inc，`app/src-tauri/src/acp/` 的 ACP 用戶端程式碼） | MIT |
 
 我們對它們的修改放在 [`moonlight-patches/`](moonlight-patches/)、[`apollo-patches/`](apollo-patches/) 和 [`android-patches/`](android-patches/)。
 
